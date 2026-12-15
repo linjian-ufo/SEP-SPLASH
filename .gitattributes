@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.mp4 -text -diff
+*.sass linguist-language=Assembly
+vendor/** linguist-vendored
+assets/chat-assets/*.min.* linguist-vendored

@@ -1,0 +1,8 @@
+// Hand-authored SM 8.9 arithmetic slots. D, Q and B are physical GPRs
+// bound by the register allocator in the current compilation. B=0x47000000.
+// Selector nibbles (MSB first) pick bytes of B||Q to make 0x4700xx00.
+// Preserve the three operand register assignments, scoreboard and stalls.
+BYTE0   PRMT D, Q, 0x7604, B
+BYTE1   PRMT D, Q, 0x7614, B
+BYTE2   PRMT D, Q, 0x7624, B
+BYTE3   PRMT D, Q, 0x7634, B

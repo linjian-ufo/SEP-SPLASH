@@ -1,0 +1,92 @@
+:root {
+  --side: #f5f7f8; --text: #172328; --muted: #617279; --border: #e0e7e9;
+  --hover: #e7edef; --bubble: #eef4f5; --accent: #007f79; --tint: #dbf3ee;
+  --shadow: 0 8px 32px #1c48530b, 0 2px 6px #13353e08;
+}
+@media (prefers-color-scheme: dark){
+  :root {
+    --text: #ecf2f4; --side: #161d20; --bg: #1b2428; --composer:#222e33;
+    --muted:#a6b6ba; --border:#364448; --hover:#283538; --bubble:#28383d;
+    --accent:#6be0cf; --tint:#183b38; --shadow:0 6px 24px #0003
+  }
+}
+body { font-family:"Segoe UI Variable","Microsoft YaHei UI","Microsoft YaHei",sans-serif }
+button:focus-visible, select:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+[hidden]{ display:none!important }
+aside { display:flex;flex-direction:column;padding:16px 14px 12px;gap:0 }
+aside > * { flex:none }
+.brand { font-size:20px;letter-spacing:-.04em }
+.brand img { width:25px;height:25px }
+#new-chat { margin:20px 0 8px; border:1px solid var(--border); background:var(--composer);font-weight:550; font-size:14px; padding:11px 13px; border-radius:12px }
+#new-chat:hover { color:var(--accent);border-color:var(--accent) }
+#new-chat svg {color:var(--accent)}
+.recent-label { margin-top:18px }
+#recents { min-height:40px;flex:1;align-content:start;overflow-y:auto;font-size:14px }
+#recents:empty { min-height:0 }
+#device-panel { padding:17px 10px 6px; margin-top:12px; border-top:1px solid var(--border); color:var(--muted); font-size:12px }
+.device-caption { display:flex; align-items:center; gap:8px; color:var(--text);font-size:13px }
+.device-caption svg { color:var(--accent) }
+.pair { display:flex; justify-content:space-between; gap:5px; margin:10px 0 4px; font-variant-numeric:tabular-nums }
+.pair span:last-child { color:var(--text) }
+.meter { height:4px; background:var(--hover); border-radius:4px; overflow:hidden }
+.meter i { background:var(--accent); height:100%; display:block;width:0;transition:width .4s }
+#diagnostics { margin:16px 0 8px; color:var(--muted);font-size:12px }
+#diagnostics summary { cursor:pointer }
+#diagnostics summary:hover {color:var(--text)}
+#diagnostics[open] { max-height:min(390px,42dvh); overflow:auto; scrollbar-width:thin; padding-right:3px }
+#diagnostics .pair { margin-top:8px }
+#row-dist { display:flex; width:100%; height:5px; margin:6px 0 11px; gap:0; overflow:hidden; border-radius:3px }
+#row-dist i { display:block; height:100%; background:#a1cdd7 }
+#row-dist i:nth-child(2) {background:#68bec0}
+#row-dist i:nth-child(3) {background:#209a92}
+#row-dist i:nth-child(4) {background:#116c70}
+@media(max-height:675px){#diagnostics[open]{max-height:29dvh}}
+#unload { width:100%; margin-top:4px; padding:7px; border-radius:9px; border:1px solid var(--border);font-size:13px }
+#unload:hover:enabled { color:var(--text);background:var(--hover) }
+#model-bar { z-index:11; position:fixed; top:0; right:0;left:var(--sidebar); height:76px; padding:16px 28px;
+  display:flex; justify-content:space-between; align-items:center; gap:14px; background:color-mix(in srgb,var(--bg) 94%,transparent);backdrop-filter:blur(14px); transition:left var(--sidebar-duration) ease }
+.model-name { min-width:0; display:flex; flex-direction:column; align-items:start; gap:2px }
+#model-control { max-width:100%;position:relative; display:flex;align-items:center;gap:7px }
+#model-control svg { position:absolute;right:0;pointer-events:none; color:var(--muted) }
+#model-select {max-width:100%;font-size:15px;font-weight:600;padding-right:21px;text-overflow:ellipsis;field-sizing:content}
+#model-select:disabled {opacity:1;cursor:default}
+select option { color:var(--text);background:var(--composer) }
+#capabilities {color:var(--muted);font-size:12px;white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
+#engine-status { font-size:12px; display:flex; align-items:center; gap:8px; flex-shrink:0; color:var(--muted);font-variant-numeric:tabular-nums }
+#engine-status i {width:7px;height:7px;background:#99a8af;border-radius:50%}
+#engine-status[data-state=ready] i { background:#16a77d;box-shadow:0 0 0 4px #16a77d17 }
+#engine-status[data-state=working] i { background:#cb931f;box-shadow:0 0 0 4px #cb931f1c }
+#engine-status[data-state=failed] i { background:#e65a52 }
+#notice { position:fixed; top:78px; z-index:13; right:18px; max-width:min(480px,90%); padding:10px 14px; font-size:13px; border-radius:12px; color:#9d3726; background:#fff1e9;overflow-wrap:anywhere;max-height:26vh;overflow-y:auto }
+#chat { padding-top:86px;padding-bottom:205px }
+#empty { display:flex; flex-direction:column; align-items:center; gap:16px; top:auto; bottom:calc(50% + 66px); width:calc(100% - var(--sidebar) - 24px) }
+#empty img { width:52px;height:52px }
+#empty h1 { font-size:28px; font-weight:600; margin:0; line-height:1.45;letter-spacing:-.035em }
+body.empty form {top:calc(50% - 32px)}
+form { display:grid; grid-template-columns:auto minmax(0,1fr) auto;gap:7px 10px; border-radius:23px; padding:13px 14px 12px }
+form:focus-within { border-color:color-mix(in srgb,var(--accent) 38%,var(--border)) }
+.composer { padding:0 4px; grid-column:1/-1;grid-row:1 }
+#attach { grid-column:1;grid-row:2;background:var(--side);color:var(--text) }
+.toolbar { grid-row:2;grid-column:2/-1;gap:4px }
+#send { margin-left:auto }
+@media(max-width:380px){ .toolbar .effort {padding:3px 4px;font-size:12px} .effort-chevron {right:5px} }
+@media(max-height:730px){ #device-panel {margin-top:4px;padding-top:9px} .pair {margin-top:5px} }
+#send { background:var(--accent);font-size:20px;line-height:32px }
+textarea { font-size:16px;line-height:1.6;max-height:min(220px,27vh);padding:3px 0; }
+.stats { font-variant-numeric:tabular-nums }
+.message { line-height:1.78 }
+@media(min-width:721px){ .sidebar-collapsed #model-bar { padding-left:72px } #sidebar-open { top:20px } }
+@media(max-width:720px){
+  #model-bar { top:52px;height:60px;padding:8px 16px; gap:8px }
+  #model-select { font-size:14px } #capabilities { font-size:11px }
+  #chat { padding-top:110px;padding-bottom:172px }
+  #empty h1 { font-size:24px } #empty img { width:42px;height:42px }
+  #notice { top:114px }
+  form { padding:11px 10px;border-radius:18px } .effort select { font-size:14px }
+}
+@media(max-height:570px){
+  #empty { display:none } body.empty form { top:auto;bottom:12px }
+  #chat { padding-bottom:155px }
+}
+@media(prefers-reduced-motion:reduce){ .meter i { transition:none } }
+

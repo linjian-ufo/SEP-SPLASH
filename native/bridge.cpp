@@ -1,0 +1,252 @@
+// In-process C ABI boundary. Only the Rust worker owns a model. No HTTP server in this DLL.
+// Native tokenization, parsing and protocol codecs are from Seppia (see vendor/seppia/LICENSE).
+#include "seppia/engine.h"
+#include "cli/sampling_defaults.h"
+#include "core/log.h"
+#include "models/common/dflash2.h"
+#include "models/common/registry.h"
+#include "models/qwen4/splash_policy.h"
+#include "native89.hpp"
+#include "round_time.hpp"
+#include "models/common/splash_fit.h"
+#include "serve/protocol.h"
+#include "text/grammar.h"
+#include <cuda_runtime_api.h>
+#include <algorithm>
+#include <atomic>
+#include <ctime>
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace {
+using namespace seppia;
+using namespace seppia::serve;
+using models::qwen4::splash_policy;
+using Send = int (*)(void*, int, const char*, size_t);
+using Flag = std::atomic<bool>;
+using Api = ApiProtocol;
+struct Output final : SseSink {
+    void* opaque;
+    Send send;
+    Flag* abort;
+    bool started = false;
+    Output(void* arg, Send cb, Flag* flag) : opaque(arg), send(cb), abort(flag) {}
+    bool emit(int code, std::string_view s) {
+        if (send(opaque, code, s.data(), s.size())) return true;
+        if (abort) abort->store(true);
+        return false;
+    }
+    void write(std::string_view s) override {
+        started = true;
+        emit(100, s);
+    }
+    void reply(const Json& j, int code = 200) { emit(code, dump(j)); }
+    void error(Api api, int code, std::string_view what) noexcept {
+        try {
+            const auto j = protocol_error_body(api, code, what);
+            if (started) {
+                write(sse_frame(dump(j)));
+                if (api == Api::chat_completions) write(sse_frame("[DONE]"));
+            } else reply(j, code);
+        } catch (...) { emit(500, R"({"error":{"message":"CUDA worker failure"}})"); }
+    }
+};
+struct Runtime {
+    std::string id;
+    text::ChatFormat fmt;
+    Sampling defaults;
+    text::GrammarEngine grammar;
+    ImageOptions vision;
+    std::unique_ptr<Engine> engine;
+    std::vector<int32_t> stops;
+    Runtime(const Options& o, const std::string& name) : id(name),
+        fmt(models::load_chat_format(o.model_path)),
+        defaults(cli::sampling::load(o.model_path).values), grammar(fmt),
+        engine(open_engine(o)), stops(fmt.stop_ids()) {
+        vision.enabled = engine->has_vision();
+        vision.limits.tile_px = engine->vision_tile_px();
+        if (o.overrides.ctx && engine->max_ctx_tokens() != o.overrides.ctx->tokens)
+            throw std::runtime_error("CUDA allocated a smaller context than requested");
+        if (o.vision_path && !vision.enabled) throw std::runtime_error("vision initialization failed");
+        if (o.drafter.weights_path && engine->live_stats().drafter != o.overrides.drafter)
+            throw std::runtime_error("DFlash2 initialization failed");
+    }
+    Json stats() const {
+        auto j = stats_json(engine->live_stats(), {});
+        j["model"] = id;
+        j["splash"] = {{"cuda",CUDART_VERSION},{"ple_mapped",splash_policy.mapped},
+                       {"compact_rows",splash_policy.compact_rows},{"compact_passes",splash_policy.compact_passes},
+                       {"tree_enabled",splash_policy.tree},{"tree_temperature",splash_policy.tree_temperature},
+                       {"depth_decay",splash_policy.depth_decay},{"tree_width",splash_policy.width}};
+        const auto& tt=seppia::ada89::timelog;
+        const double denom=tt.warm?double(tt.warm):1.;
+        j["splash"]["tree_timing"]={{"samples",tt.rounds},{"warm",tt.warm},
+             {"wait_draft_us",tt.prep_us/denom},{"submit_us",tt.send_us/denom},
+             {"wait_verify_us",tt.wait_us/denom},{"submit_total_us",tt.send_total_us},
+             {"max_submit_us",tt.peak_us}};
+        const auto a=seppia::ada89::stats();
+        j["splash"]["machine"]={{"mode",a.mode},{"status",a.status},{"sha256",a.sha},
+            {"sites",a.sites},{"up_layers",a.up_layers},{"down_layers",a.down_layers},
+            {"up_exec",a.up_executions},{"down_exec",a.down_executions},
+            {"shared_exec",a.shared_executions},{"aux_exec",a.auxiliary_executions},
+            {"hc_exec",a.hc_executions},{"qsa_exec",a.qsa_executions},
+            {"iq_exec",a.iq_executions},{"gate_exec",a.gate_executions},
+            {"paired_exec",a.paired_executions},{"output_exec",a.output_executions},
+            {"scan_exec",a.scan_executions},{"select_exec",a.select_executions},
+            {"attention_exec",a.attention_executions},{"tree_exec",a.tree_executions},
+            {"route_exec",a.route_executions},{"recurrent_exec",a.recurrent_executions},
+            {"head_exec",a.head_executions},{"head_candidates",a.head_candidates},
+            {"head_mib",a.head_mib},{"fold_exec",a.fold_executions}};
+        return j;
+    }
+    void execute(std::string_view mode, const Json& body, Api api, Output& out) {
+        if (mode == "stats") { out.reply(stats()); return; }
+        if (mode == "tokenize") {
+            const std::string input = body.at(body.contains("content") ? "content" : "text").get<std::string>();
+            auto tokens = fmt.tokenizer().encode(input,body.value("parse_special",true));
+            out.reply({{"tokens", tokens},{"count",tokens.size()}}); return;
+        }
+        const int cap = engine->max_ctx_tokens();
+        const bool count = mode == "count" || mode == "messages_count";
+        const bool raw = mode == "text";
+        Json translated;
+        if (api == Api::anthropic_messages) translated = anthropic_to_chat_body(body,!count);
+        if (api == Api::openai_responses) translated = responses_to_chat_body(body);
+        if (raw) {
+            translated=body;
+            translated["messages"]=Json::array({{{"role","user"},{"content"," "}}});
+        }
+        auto req=parse_request(translated.is_null()?body:translated,fmt,cap,defaults,vision,
+                               {.structured_outputs=true,.check_room=!count && mode!="template" && !raw});
+        if (mode=="template") {
+            out.reply({{"prompt",fmt.decode(req.prompt_ids)},{"input_tokens",req.prompt_ids.size()}});
+            return;
+        }
+        if (count) {out.reply({{"input_tokens",req.prompt_ids.size()}});return;}
+        if (raw) {
+            req.prompt_ids=fmt.tokenizer().encode(body.at("prompt").get<std::string>(),true);
+            req.prefill_ids.clear();
+            req.checkpoint_split=0;
+            if (req.prompt_ids.empty() || req.prompt_ids.size()>=static_cast<size_t>(cap))
+                throw BadRequest("empty or oversized prompt","prompt");
+            req.max_new_tokens=std::min(req.max_new_tokens,cap-static_cast<int>(req.prompt_ids.size()));
+        }
+        if (req.response_format.is_constrained())
+            req.sampling.constraint=grammar.create_constraint(req.response_format,req.prefill_ids);
+        else if (req.tool_choice.is_constrained())
+            req.sampling.constraint=grammar.create_tool_constraint(req.tool_choice,req.tools,
+                req.parallel_tool_calls,req.enable_thinking,req.prefill_ids);
+        if (req.enable_thinking && req.thinking_budget_tokens && *req.thinking_budget_tokens<req.max_new_tokens)
+            req.sampling.constraint=grammar.wrap_thinking_budget(*req.thinking_budget_tokens,
+                req.prefill_ids,std::move(req.sampling.constraint));
+        text::StreamOptions opts;
+        opts.stop=std::move(req.stop);
+        opts.accumulate=!req.stream;
+        opts.parallel_tool_calls=req.parallel_tool_calls;
+        opts.tools=std::move(req.tools);
+        auto parser=fmt.parser(req.prefill_ids,std::move(opts));
+        const int input=static_cast<int>(req.prompt_ids.size());
+        const std::string uid=body.at("_splash_id").get<std::string>();
+        const auto created=static_cast<int64_t>(std::time(nullptr));
+        std::unique_ptr<SseWriter> writer;
+        if (req.stream) writer=make_sse_writer(api,out,uid,created,id,input,req.include_usage);
+        std::vector<text::Delta> deltas;
+        auto flush=[&]() {
+            if (writer && !deltas.empty()) {
+                for (const auto& d : text::merge_deltas(deltas)) writer->write_delta(d,parser.num_tokens());
+            }
+            deltas.clear();
+        };
+        auto on_tokens=[&](std::span<const int32_t> tokens) {
+            if (out.abort->load(std::memory_order_relaxed)) return false;
+            for (int32_t token:tokens) {
+                if (parser.finished()) break;
+                parser.feed(token,deltas);
+            }
+            flush();
+            return !out.abort->load(std::memory_order_relaxed) && !parser.finished();
+        };
+        const GenerateStats st=engine->generate(Prompt{req.prompt_ids,req.images,req.checkpoint_split},
+            req.max_new_tokens,req.sampling,stops,on_tokens,CancelToken{out.abort});
+        if (out.abort->load()) return;
+        parser.finish(deltas); flush();
+        if (writer) writer->finish(parser.finish_reason(),parser.stop_sequence(),parser.num_tokens(),
+                                    st.reused_tokens,parser.reasoning_tokens(),st);
+        else out.reply(protocol_completion_json(api,uid,created,id,parser.result(),input,
+                                               parser.num_tokens(),st.reused_tokens,st));
+    }
+};
+}
+#define EXPORT extern "C" __declspec(dllexport)
+static_assert(sizeof(seppia::SplashFit)==64 && sizeof(seppia::SplashRound)==216);
+EXPORT int splash_abi() noexcept {return 4;}
+EXPORT void splash_bind(void* context, seppia::SplashObserve observe, const seppia::SplashFit* fit) noexcept {
+    seppia::splash_budget = {observe, context, *fit};
+}
+EXPORT Flag* splash_flag() noexcept {return new(std::nothrow) Flag(false);}
+EXPORT void splash_abort(Flag* flag) noexcept {flag->store(true,std::memory_order_relaxed);}
+EXPORT void splash_free_flag(Flag* flag) noexcept {delete flag;}
+EXPORT void splash_close(Runtime* rt) noexcept {seppia::splash_budget={};delete rt;seppia::ada89::close();}
+EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* arg) noexcept {
+    Output out(arg,cb,nullptr);
+    try {
+        static const bool initialized=[](){log::init(log::Level::info);return true;}();
+        (void)initialized;
+        Json cfg=Json::parse(raw,raw+len);
+        seppia::ada89::timelog={};
+        seppia::ada89::select(cfg.value("machine","auto").c_str());
+        if(!cfg.value("vocab_screen",false))seppia::ada89::disable_head();
+        Options o;
+        o.model_path=std::filesystem::u8path(cfg.at("model").get<std::string>());
+        if (cfg.contains("vision") && !cfg["vision"].is_null()) {
+            o.vision_path=std::filesystem::u8path(cfg["vision"].get<std::string>());
+            o.overrides.has_vision=true;
+        } else o.overrides.has_vision=false;
+        if (cfg.contains("draft") && !cfg["draft"].is_null()) {
+            o.drafter.weights_path=std::filesystem::u8path(cfg["draft"].get<std::string>());
+            if (!dflash2::is_dflash2_checkpoint(*o.drafter.weights_path))
+                throw std::runtime_error("invalid DFlash2 checkpoint");
+            o.overrides.drafter=cfg.value("suffix",false)?draft::Kind::hybrid:draft::Kind::dflash2;
+        } else o.overrides.drafter=draft::Kind::none;
+        if (cfg.contains("lora") && cfg["lora"].is_string())
+            o.loras.emplace_back(std::filesystem::u8path(cfg["lora"].get<std::string>()),1.0f);
+        o.overrides.ctx=gpu::CtxLimit{gpu::CtxMode::fixed,cfg.at("context").get<int>()};
+        o.overrides.is_embed_host=cfg.value("embed_host",true);
+        o.overrides.kv=kv::Format::int8;
+        const int chunk=cfg.value("chunk",0);
+        if (chunk) o.overrides.prefill_chunk_tokens=chunk;
+        o.vram_budget_bytes=cfg.value("budget",uint64_t{0});
+        const int draft_len=cfg.value("draft_len",0);
+        if (draft_len>0) {o.drafter.max_tokens=draft_len;o.drafter.max_tokens_explicit=true;}
+        splash_policy={};
+        splash_policy.mapped_ple=cfg.value("mapped",true);
+        splash_policy.compact_draft=cfg.value("compact_draft",true);
+        splash_policy.tree=cfg.value("tree",true);
+        splash_policy.tree_temperature=cfg.value("tree_temp",1.25f);
+        splash_policy.depth_decay=cfg.value("decay",0.95f);
+        splash_policy.width=cfg.value("width",4);
+        auto model=std::make_unique<Runtime>(o,cfg.at("id").get<std::string>());
+        out.reply(model->stats());
+        return model.release();
+    } catch (const std::exception& e) {out.error(Api::chat_completions,500,e.what());}
+      catch (...) {out.error(Api::chat_completions,500,"CUDA initialization failed");}
+    return nullptr;
+}
+EXPORT void splash_run(Runtime* rt, const char* mode_c, const char* raw, size_t len,
+                       Flag* flag, Send cb, void* arg) noexcept {
+    Output out(arg,cb,flag);
+    const std::string_view mode(mode_c);
+    const Api api=(mode=="messages" || mode=="messages_count")?Api::anthropic_messages:
+                  mode=="responses"?Api::openai_responses:Api::chat_completions;
+    try {
+        rt->execute(mode,Json::parse(raw,raw+len),api,out);
+    } catch (const BadRequest& e) {out.error(api,e.status,e.what());}
+      catch (const text::ChatError& e) {out.error(api,400,e.what());}
+      catch (const text::GrammarError& e) {out.error(api,400,e.what());}
+      catch (const Json::exception& e) {out.error(api,400,e.what());}
+      catch (const std::invalid_argument& e) {out.error(api,400,e.what());}
+      catch (const std::exception& e) {out.error(api,500,e.what());}
+      catch (...) {out.error(api,500,"CUDA generation failed");}
+}
+

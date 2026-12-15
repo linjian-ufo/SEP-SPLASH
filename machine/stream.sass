@@ -1,0 +1,6 @@
+// Only the packed Q8_0 kernels in our SM89 allocation image are eligible.
+// STREAM selects a non-allocating read at L1. STAGE keeps the asynchronous
+// 16-byte write and requests prefetch of neighboring data into L2.
+STREAM LDG.E.NA.128.CONSTANT D, [BASE.64+IMM]
+STAGE LDGSTS.E.BYPASS.LTC128B.128 [SM+OFF], [BASE.64+IMM]
+

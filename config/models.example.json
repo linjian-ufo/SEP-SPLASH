@@ -1,0 +1,50 @@
+[
+  {
+    "key": "1",
+    "label": "Qwen4-35B-A3B · Q8_K_XL · 1",
+    "id": "qwen4-local-1",
+    "model": "D:/Models/profile-1/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-1/mmproj.gguf"
+  },
+  {
+    "key": "2",
+    "label": "Qwen4-35B-A3B · Q8_K_XL · 2",
+    "id": "qwen4-local-2",
+    "model": "D:/Models/profile-2/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-2/mmproj.gguf"
+  },
+  {
+    "key": "6",
+    "label": "Qwen4-35B-A3B · Q8_0 · 6",
+    "id": "qwen4-local-6",
+    "model": "D:/Models/profile-6/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-6/mmproj.gguf"
+  },
+  {
+    "key": "7",
+    "label": "Qwen4-35B-A3B · Q8_0 · 7",
+    "id": "qwen4-local-7",
+    "model": "D:/Models/profile-7/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-7/mmproj.gguf"
+  },
+  {
+    "key": "8",
+    "label": "Qwen4-35B-A3B · AD-IQ4_XS · 8",
+    "id": "qwen4-local-8",
+    "model": "D:/Models/profile-8/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-8/mmproj.gguf"
+  },
+  {
+    "key": "9",
+    "label": "Qwen4-35B-A3B · Q8_0 · 9",
+    "id": "qwen4-local-9",
+    "model": "D:/Models/profile-9/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-9/mmproj.gguf"
+  }
+]

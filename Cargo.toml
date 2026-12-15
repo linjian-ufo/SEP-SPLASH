@@ -1,0 +1,30 @@
+[package]
+name = "splash"
+version = "0.1.0"
+edition = "2024"
+description = "Splash for Windows • Rust HTTP service and scheduler for CUDA"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["http1","tokio","json"], default-features = false }
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+subtle = "2.6"
+tokio = { version = "1", features = ["rt-multi-thread","macros","net","signal","time","sync","io-util"] }
+tokio-stream = "0.1"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_Console","Win32_Foundation"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[build-dependencies]
+embed-resource = "2.5"
+

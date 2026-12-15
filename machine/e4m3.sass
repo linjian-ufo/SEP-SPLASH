@@ -1,0 +1,5 @@
+// SM89, generate two sign-extended E4M3 lanes, then run a BF16 dot.
+// Each selector can pick one byte (0..7) or broadcast its sign (8..f).
+EXPAND01 PRMT D, Q, 0x9180, RZ
+EXPAND23 PRMT D, Q, 0xb3a2, RZ
+PRODUCT16 HMMA.16816.F32.BF16 D, A, B, ACC
