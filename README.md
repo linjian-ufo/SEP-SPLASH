@@ -8,7 +8,7 @@
 >
 > — linjian-ufo
 
-[Watch the benchmark](media/benchmark-4090d.mp4) · [Download the original MP4](https://raw.githubusercontent.com/linjian-ufo/SEP-SPLASH/main/media/benchmark-4090d.mp4) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
+[Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
 
 SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
 
@@ -16,7 +16,9 @@ SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Spl
 
 ## Python code completion benchmark
 
-[**Watch the 24.6-second recording**](media/benchmark-4090d.mp4)
+https://github.com/user-attachments/assets/39bc28bb-dd12-4d8f-bb75-6a185b9d49fe
+
+[Download the original MP4](https://raw.githubusercontent.com/linjian-ufo/SEP-SPLASH/main/media/benchmark-4090d.mp4) · 24.6 seconds
 
 The recording shows two runs of the same Python task. Complete `has_close_elements` so it returns true when two entries at distinct positions differ by less than a given threshold. Both responses sort the input and compare adjacent values.
 
