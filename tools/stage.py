@@ -39,7 +39,7 @@ def stage(build_name):
         'splash_cuda.dll':ROOT/'build'/build_name/'splash_cuda.dll',
         'cublasLt64_13.dll':SDK/'bin/x64/cublasLt64_13.dll',
     }
-    # These three files are evidence. Runtime loads the exact same cubin from
+    # Keep only the module and its build manifest. Runtime loads the exact same cubin from
     # its embedded byte array and never depends on an editable external file.
     native=ROOT/'build'/build_name/'native89'
     manifest=json.loads((native/'ada89.json').read_bytes())
@@ -62,7 +62,7 @@ def stage(build_name):
     DIST.mkdir(exist_ok=True)
     LICENSES.mkdir(exist_ok=True)
     for dest,src in notices.items():copy(src,LICENSES/dest)
-    for filename in ['ada89.cubin','ada89.json','ada89.disasm']:copy(native/filename,DIST/'sm89'/filename)
+    for filename in ['ada89.cubin','ada89.json']:copy(native/filename,DIST/'sm89'/filename)
     rust()
     for dest,src in reversed(list(items.items())):copy(src,DIST/dest)
     if not (DIST/'models.json').exists():copy(ROOT/'config/models.example.json',DIST/'models.json')

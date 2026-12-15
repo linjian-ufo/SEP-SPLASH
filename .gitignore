@@ -5,9 +5,6 @@
 /build/
 /artifacts/
 /upstream/
-/存档/
-/报告/
-/主测报告/
 __pycache__/
 *.pyc
 *.exe
@@ -60,3 +57,6 @@ models.json
 !/media/benchmark-4090d.mp4
 .vscode/
 .idea/
+*.disasm
+*.dump
+*.asm

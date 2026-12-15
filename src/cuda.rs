@@ -36,12 +36,12 @@ impl LibraryApi {
         unsafe {
             let lib = Library::new(&path).with_context(|| {
                 format!(
-                    "无法加载 {}，请检查同目录的 cuBLASLt 和 VC++ 运行库",
+                    "Cannot load {}. Check the local cuBLASLt library and the Visual C++ runtime.",
                     path.display()
                 )
             })?;
             let abi = lib.get::<unsafe extern "C" fn() -> i32>(b"splash_abi\0")?;
-            ensure!(abi() == 4, "CUDA 引擎与此程序版本不一致");
+            ensure!(abi() == 4, "The CUDA engine and application use different ABI versions");
             Ok(Arc::new(Self {
                 bind: *lib.get(b"splash_bind\0")?,
                 open: *lib.get(b"splash_open\0")?,
@@ -55,7 +55,7 @@ impl LibraryApi {
         }
     }
     pub fn flag(self: &Arc<Self>) -> Result<Arc<Flag>> {
-        let ptr = NonNull::new(unsafe { (self.new_flag)() }).context("无法分配中止标志")?;
+        let ptr = NonNull::new(unsafe { (self.new_flag)() }).context("Could not allocate the cancellation flag")?;
         Ok(Arc::new(Flag {
             ptr,
             lib: self.clone(),

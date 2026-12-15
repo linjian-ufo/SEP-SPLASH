@@ -20,16 +20,16 @@ pub fn failure(code: u16, msg: &str, anthropic: bool) -> Value {
     }
 }
 pub fn normalize(mode: &str, body: &mut Value) -> Result<(), &'static str> {
-    let obj = body.as_object_mut().ok_or("请求体应为 JSON 对象")?;
+    let obj = body.as_object_mut().ok_or("The request body must be a JSON object")?;
     obj.retain(|_, v| !v.is_null());
     if obj.get("n").is_some_and(|x| x != 1) {
-        return Err("仅支持 n=1");
+        return Err("Only n=1 is supported");
     }
     if obj.get("stream").is_some_and(|x| !x.is_boolean()) {
-        return Err("stream 必须为布尔值");
+        return Err("stream must be a boolean");
     }
     if obj.get("model").is_some_and(|x| !x.is_string()) {
-        return Err("model 必须为字符串");
+        return Err("model must be a string");
     }
     if mode == "messages"
         && obj
@@ -38,10 +38,10 @@ pub fn normalize(mode: &str, body: &mut Value) -> Result<(), &'static str> {
             .unwrap_or("")
             .is_empty()
     {
-        return Err("Messages 需要 model");
+        return Err("The Messages endpoint requires a model");
     }
     if mode == "text" && !obj.get("prompt").is_some_and(Value::is_string) {
-        return Err("文本续写仅支持单个字符串 prompt");
+        return Err("Completions require a single string prompt");
     }
     let prefix = match mode {
         "responses" => "resp_",
@@ -116,13 +116,13 @@ impl Responses {
             let prev = guard
                 .iter()
                 .find(|r| id == r.id && model == r.model)
-                .ok_or("previous_response_id 未找到或模型已更换")?;
+                .ok_or("The previous_response_id is unknown or the model has changed")?;
             history = prev.history.clone();
         }
         match &body["input"] {
             Value::String(s) => history.push(json!({"role":"user","content":s})),
             Value::Array(items) => history.extend_from_slice(items),
-            _ => return Err("input 需要字符串或数组"),
+            _ => return Err("input must be a string or an array"),
         }
         body["input"] = Value::Array(history.clone());
         Ok(history)

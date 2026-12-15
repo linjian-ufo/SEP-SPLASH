@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Splash 4090 D · 本地对话</title>
+<title>SEP-SPLASH · Local chat</title>
 <link rel="icon" href="favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="chat-assets/github-11.12.0.min.css">
 <link rel="stylesheet" href="chat-assets/github-dark-11.12.0.min.css" media="(prefers-color-scheme: dark)">
@@ -186,95 +186,95 @@
   <div class="brand">
     <img src="favicon.ico" alt="">
     Splash 4090 D
-    <button id="sidebar-close" type="button" aria-label="收起侧栏" title="收起侧栏" aria-controls="sidebar" aria-expanded="true">
+    <button id="sidebar-close" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" aria-controls="sidebar" aria-expanded="true">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18m7-12-3 3 3 3"/></svg>
     </button>
   </div>
   <button id="new-chat" type="button">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M18 2v8M14 6h8"/></svg>
-    新对话
+    New chat
   </button>
-  <div class="recent-label">最近对话</div>
-  <nav id="recents" aria-label="最近对话"></nav>
-  <label id="credentials" hidden>请输入服务的 API 密钥
-    <input id="api-key" type="password" autocomplete="off" spellcheck="false" aria-label="API 密钥">
+  <div class="recent-label">Recent chats</div>
+  <nav id="recents" aria-label="Recent chats"></nav>
+  <label id="credentials" hidden>Enter the server API key
+    <input id="api-key" type="password" autocomplete="off" spellcheck="false" aria-label="API key">
   </label>
   <section id="device-panel">
-    <div class="device-caption"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M2 9h3m-3 6h3M19 9h3m-3 6h3M9 2v3m6-3v3M9 19v3m6-3v3"/></svg><b id="gpu-name">本机推理</b></div>
-    <div class="pair"><span>显存</span><span id="vram">—</span></div>
+    <div class="device-caption"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M2 9h3m-3 6h3M19 9h3m-3 6h3M9 2v3m6-3v3M9 19v3m6-3v3"/></svg><b id="gpu-name">Local inference</b></div>
+    <div class="pair"><span>VRAM</span><span id="vram">—</span></div>
     <div class="meter"><i id="vram-bar"></i></div>
-    <div class="pair"><span>上下文</span><span id="context-use">—</span></div>
+    <div class="pair"><span>Context</span><span id="context-use">—</span></div>
     <div class="meter"><i id="context-bar"></i></div>
-    <div class="pair" title="仅当 GPU 返回实际执行计数时显示已使用"><span>计算内核</span><span id="native-path">—</span></div>
-    <details id="diagnostics"><summary>推理详情</summary>
-      <div class="pair" title="本次模型加载后在 GPU 上执行的专用内核总次数"><span>机器码执行</span><span id="native-runs">—</span></div>
-      <div class="pair"><span>专家上投影</span><span id="native-up">—</span></div>
-      <div class="pair"><span>专家下投影</span><span id="native-down">—</span></div>
-      <div class="pair"><span>稠密计算与门控</span><span id="native-dense">—</span></div>
-      <div class="pair"><span>专家预填充</span><span id="native-prompt">—</span></div>
-      <div class="pair"><span>长文检索与注意力</span><span id="native-qsa">—</span></div>
-      <div class="pair" title="服务端从开始处理到首个 token 的时间"><span>首个 token</span><span id="last-wait">—</span></div>
-      <div class="pair"><span>生成速度</span><span id="last-speed">—</span></div>
-      <div class="pair"><span>每轮输出</span><span id="accepted">—</span></div>
-      <div class="pair"><span>动态验证</span><span id="cycles">—</span></div>
-      <div class="pair"><span>校准次数</span><span id="refits">—</span></div>
-      <div class="pair" title="StepCosts 成本线估算的新增一行目标验证耗时"><span>每增一行</span><span id="step-cost">—</span></div>
-      <div class="pair" title="VerifyBudget 统计的每轮平均验证行数，含起始行"><span>验证规模</span><span id="avg-rows">—</span></div>
-      <div id="row-dist" role="img" aria-label="尚无验证记录" hidden><i></i><i></i><i></i><i></i></div>
-      <div id="priority-row" class="pair" hidden title="等待高优先级任务期间的累计晋升次数"><span>优先级提升</span><span id="priority-count">—</span></div>
-      <div class="pair"><span>草稿加速</span><span id="compact">—</span></div>
-      <div class="pair"><span>PLE 路径</span><span id="ple">—</span></div>
-      <div class="pair"><span>空闲卸载</span><span id="idle-info">—</span></div>
+    <div class="pair" title="The active path appears once the GPU reports kernel calls"><span>Kernel</span><span id="native-path">—</span></div>
+    <details id="diagnostics"><summary>Inference details</summary>
+      <div class="pair" title="Specialized GPU kernel calls since the model was loaded"><span>Native calls</span><span id="native-runs">—</span></div>
+      <div class="pair"><span>Expert up</span><span id="native-up">—</span></div>
+      <div class="pair"><span>Expert down</span><span id="native-down">—</span></div>
+      <div class="pair"><span>Dense and gate</span><span id="native-dense">—</span></div>
+      <div class="pair"><span>MoE prefill</span><span id="native-prompt">—</span></div>
+      <div class="pair"><span>Long context</span><span id="native-qsa">—</span></div>
+      <div class="pair" title="Server time to first token"><span>First token</span><span id="last-wait">—</span></div>
+      <div class="pair"><span>Decode speed</span><span id="last-speed">—</span></div>
+      <div class="pair"><span>Tokens per step</span><span id="accepted">—</span></div>
+      <div class="pair"><span>Verification</span><span id="cycles">—</span></div>
+      <div class="pair"><span>Refits</span><span id="refits">—</span></div>
+      <div class="pair" title="Estimated time to verify one additional row"><span>Cost per row</span><span id="step-cost">—</span></div>
+      <div class="pair" title="Average number of verified rows per step, including the first row"><span>Batch size</span><span id="avg-rows">—</span></div>
+      <div id="row-dist" role="img" aria-label="No verification data yet" hidden><i></i><i></i><i></i><i></i></div>
+      <div id="priority-row" class="pair" hidden title="Total priority increases while waiting for higher priority requests"><span>Promotions</span><span id="priority-count">—</span></div>
+      <div class="pair"><span>Draft mode</span><span id="compact">—</span></div>
+      <div class="pair"><span>PLE</span><span id="ple">—</span></div>
+      <div class="pair"><span>Unload after</span><span id="idle-info">—</span></div>
     </details>
-    <button type="button" id="unload" disabled>卸载模型</button>
+    <button type="button" id="unload" disabled>Unload model</button>
   </section>
 </aside>
-<button id="sidebar-open" type="button" aria-label="展开侧栏" title="展开侧栏" aria-controls="sidebar" aria-expanded="false">
+<button id="sidebar-open" type="button" aria-label="Expand sidebar" title="Expand sidebar" aria-controls="sidebar" aria-expanded="false">
   <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18m4-12 3 3-3 3"/></svg>
 </button>
 <div id="scrim"></div>
 <header id="mobile-header">
-  <button id="menu" type="button" aria-label="展开侧栏" aria-controls="sidebar" aria-expanded="false"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <button id="menu" type="button" aria-label="Expand sidebar" aria-controls="sidebar" aria-expanded="false"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <div class="brand">Splash 4090 D</div>
-  <button id="mobile-new" type="button" aria-label="新对话"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M18 2v8M14 6h8"/></svg></button>
+  <button id="mobile-new" type="button" aria-label="New chat"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M18 2v8M14 6h8"/></svg></button>
 </header>
 <div id="model-bar">
   <div class="model-name">
-    <div id="model-control"><select id="model-select" disabled aria-label="切换本地模型"><option>正在连接…</option></select>
+    <div id="model-control"><select id="model-select" disabled aria-label="Switch local model"><option>Connecting…</option></select>
     <svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></div>
     <span id="capabilities"></span>
   </div>
-  <div id="engine-status" role="status"><i></i><span id="engine-text">连接中</span></div>
+  <div id="engine-status" role="status"><i></i><span id="engine-text">Connecting</span></div>
 </div>
 <div id="notice" role="alert" hidden></div>
 <main><div id="chat"></div></main>
 <form id="form">
-  <button id="scroll-bottom" type="button" hidden aria-label="跳至最新消息">&#8595; 跳至最新</button>
-  <button id="attach" type="button" aria-label="添加图片" title="添加图片">
+  <button id="scroll-bottom" type="button" hidden aria-label="Jump to latest message">&#8595; Jump to latest</button>
+  <button id="attach" type="button" aria-label="Add image" title="Add image">
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
   </button>
   <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden>
   <div class="composer">
-    <div id="attachments" aria-label="附件"></div>
-    <textarea id="input" rows="1" placeholder="输入问题，或粘贴图片…" autofocus></textarea>
+    <div id="attachments" aria-label="Attachments"></div>
+    <textarea id="input" rows="1" placeholder="Ask a question or paste an image…" autofocus></textarea>
   </div>
   <div class="toolbar">
-    <label class="effort" id="thinking"><span>思考</span>
-      <select id="effort" aria-label="思考强度">
-        <option value="">自动</option>
-        <option value="none">关闭</option>
+    <label class="effort" id="thinking"><span>Reasoning</span>
+      <select id="effort" aria-label="Reasoning effort">
+        <option value="">Auto</option>
+        <option value="none">Off</option>
       </select>
       <svg class="effort-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
     </label>
-    <label class="effort" title="控制回答的随机性，数值越小越稳定"><span>温度</span>
-      <select id="temperature" aria-label="采样温度">
-        <option value="0">精确 0</option>
-        <option value="0.6">均衡 0.6</option>
-        <option value="1">创意 1</option>
+    <label class="effort" title="Lower temperatures make responses more predictable"><span>Temperature</span>
+      <select id="temperature" aria-label="Sampling temperature">
+        <option value="0">Precise 0</option>
+        <option value="0.6">Balanced 0.6</option>
+        <option value="1">Creative 1</option>
       </select>
       <svg class="effort-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
     </label>
-    <button id="send" aria-label="发送">&#8593;</button>
+    <button id="send" aria-label="Send">&#8593;</button>
   </div>
 </form>
 
@@ -328,7 +328,7 @@
       // The fence that still streams shows its code as it is (renderMarkdown).
       const code = renderCode(tokens, index, index === env.open ? {...options, highlight: null} : options, env, self);
       return '<div class="code-block"><div class="code-toolbar"><span class="code-language">' + language +
-        '</span><button type="button" class="copy-code" title="复制代码" aria-label="复制代码" aria-live="polite">' + copyIcons.copy + '</button></div>' +
+        '</span><button type="button" class="copy-code" title="Copy code" aria-label="Copy code" aria-live="polite">' + copyIcons.copy + '</button></div>' +
         code + '</div>';
     };
   }
@@ -400,7 +400,7 @@
   }
 
   function effortTitle(value) {
-    return ({low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',minimal:'极低',none:'关闭'})[value] || value;
+    return ({low:'Low',medium:'Medium',high:'High',xhigh:'Very high',max:'Max',minimal:'Minimal',none:'Off'})[value] || value;
   }
 
   // The menu of the model's efforts, from its reasoning in /v1/models: Auto,
@@ -411,9 +411,9 @@
   function showEfforts(reasoning) {
     thinking.hidden = reasoning.thinks === null;
     const choices = thinking.hidden ? [] : [
-      ['', '自动'],
+      ['', 'Auto'],
       ...[...reasoning.efforts].reverse().map(value => [value, effortTitle(value)]),
-      ['none', '关闭'],
+      ['none', 'Off'],
     ];
     effort.replaceChildren(...choices.map(([value, title]) => {
       const option = document.createElement('option');
@@ -446,7 +446,7 @@
 
   // What a message says in place of an image or a PDF that isn't kept.
   function notSaved(part) {
-    return {type: 'text', text: part.type === 'image_url' ? '[图片未保存]' : `[${part.file?.filename || 'PDF'} 未保存]`};
+    return {type: 'text', text: part.type === 'image_url' ? '[Image not saved]' : `[${part.file?.filename || 'PDF'} not saved]`};
   }
 
   // A saved question's text, images and PDFs; an image or a PDF that can't be
@@ -629,17 +629,17 @@
         document.body.append(field);
         try {
           field.select();
-          if (!document.execCommand('copy')) throw new Error('复制失败');
+          if (!document.execCommand('copy')) throw new Error('Copy failed');
         } finally {
           field.remove();
           button.focus({preventScroll: true});
         }
       }
       button.innerHTML = copyIcons.success;
-      status = '已复制';
+      status = 'Copied';
     } catch {
       button.innerHTML = copyIcons.error;
-      status = '复制失败';
+      status = 'Copy failed';
     }
     button.title = status;
     button.setAttribute('aria-label', status);
@@ -681,7 +681,7 @@
     const details = document.createElement('details');
     details.open = live;
     details.hidden = !message.reasoning_content;
-    details.innerHTML = '<summary>思考</summary><div class="reasoning"></div>';
+    details.innerHTML = '<summary>Reasoning</summary><div class="reasoning"></div>';
     const reasoning = details.querySelector('.reasoning');
     reasoning.textContent = message.reasoning_content || '';
     reasoning.addEventListener('scroll', () => updateReasoningFade(reasoning), {passive: true});
@@ -691,12 +691,12 @@
     renderMarkdown(content, message.content || '');
     content.addEventListener('click', event => {
       const button = event.target.closest('.copy-code');
-      if (button) copyText(button, button.closest('.code-block').querySelector('code').textContent, '复制代码');
+      if (button) copyText(button, button.closest('.code-block').querySelector('code').textContent, 'Copy code');
     });
     const waiting = document.createElement('div');
     waiting.className = 'waiting';
     waiting.hidden = !live || Boolean(message.content || message.reasoning_content);
-    waiting.setAttribute('aria-label', '正在生成');
+    waiting.setAttribute('aria-label', 'Generating');
     const stats = document.createElement('div');
     stats.className = 'stats';
     stats.hidden = !message.tps;
@@ -705,11 +705,11 @@
     copy.type = 'button';
     copy.className = 'copy-markdown';
     copy.innerHTML = copyIcons.copy;
-    copy.title = '复制回复为 Markdown';
+    copy.title = 'Copy response as Markdown';
     copy.hidden = !message.content;
-    copy.setAttribute('aria-label', '复制回复为 Markdown');
+    copy.setAttribute('aria-label', 'Copy response as Markdown');
     copy.setAttribute('aria-live', 'polite');
-    copy.addEventListener('click', () => copyText(copy, message.content, '复制回复为 Markdown'));
+    copy.addEventListener('click', () => copyText(copy, message.content, 'Copy response as Markdown'));
     const footer = document.createElement('div');
     footer.className = 'message-footer';
     footer.hidden = stats.hidden && copy.hidden;
@@ -735,7 +735,7 @@
         images.forEach(url => {
           const image = document.createElement('img');
           image.src = url;
-          image.alt = '已附加的图片';
+          image.alt = 'Attached image';
           gallery.append(image);
         });
         files.forEach(name => gallery.append(fileChip('user-file', name, 'PDF')));
@@ -752,7 +752,7 @@
     if (!messages.length) {
       const empty = document.createElement('div');
       empty.id = 'empty';
-      empty.innerHTML = '<img src="favicon.ico" alt=""><h1>今天想聊点什么？</h1>';
+      empty.innerHTML = '<img src="favicon.ico" alt=""><h1>What would you like to work on?</h1>';
       chat.append(empty);
     } else messages.forEach(message => addMessage(message));
     scrollToLatest();
@@ -773,8 +773,8 @@
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'recent-delete';
-      remove.setAttribute('aria-label', `删除对话 ${conversation.title}`);
-      remove.title = '删除对话';
+      remove.setAttribute('aria-label', `Delete chat ${conversation.title}`);
+      remove.title = 'Delete chat';
       remove.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg>';
       remove.disabled = Boolean(controller);
       remove.addEventListener('click', () => deleteChat(conversation.id));
@@ -786,7 +786,7 @@
   function deleteChat(id) {
     if (controller) return;
     const conversation = conversations.find(item => item.id === id);
-    if (!conversation || !window.confirm(`删除对话“${conversation.title}”？删除后无法恢复。`)) return;
+    if (!conversation || !window.confirm(`Delete “${conversation.title}”? This cannot be undone.`)) return;
     conversations = conversations.filter(conversation => conversation.id !== id);
     if (activeId === id) newChat();
     save();
@@ -859,10 +859,10 @@
       const pdf = attachment.type === 'application/pdf';
       const item = document.createElement('div');
       item.className = pdf ? 'attachment pdf' : 'attachment';
-      const name = attachment.name || (pdf ? 'Attached PDF' : '已附加的图片');
+      const name = attachment.name || (pdf ? 'Attached PDF' : 'Attached image');
       const limit = overLimit(attachment);
-      item.title = limit ? `${name} 超过 ${size(limit)} 的大小限制` : name;
-      const status = attachment.error ? '读取失败' : limit ? '文件过大' : null;
+      item.title = limit ? `${name} exceeds the ${size(limit)} size limit` : name;
+      const status = attachment.error ? 'Read failed' : limit ? 'File too large' : null;
       let preview;
       if (pdf) {
         preview = fileChip('attachment-file', name, status ?? size(attachment.bytes), Boolean(status));
@@ -873,13 +873,13 @@
       } else {
         preview = document.createElement('span');
         preview.className = `attachment-status${status ? ' error' : ''}`;
-        preview.textContent = status ?? '读取中…';
+        preview.textContent = status ?? 'Reading…';
         preview.setAttribute('role', 'status');
       }
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'remove-attachment';
-      remove.setAttribute('aria-label', `移除 ${name}`);
+      remove.setAttribute('aria-label', `Remove ${name}`);
       remove.textContent = '\u00d7';
       remove.addEventListener('click', () => {
         attachments = attachments.filter(value => value !== attachment);
@@ -950,7 +950,7 @@
 
   function setRunning(running) {
     send.textContent = running ? '\u25a0' : '\u2191';
-    send.setAttribute('aria-label', running ? '停止' : '发送');
+    send.setAttribute('aria-label', running ? 'Stop' : 'Send');
     effort.disabled = running;
     attach.disabled = running;
     $('#new-chat').disabled = running;
@@ -1044,12 +1044,12 @@
         if (done) break;
       }
       if (buffer) doneEvent ||= consume(buffer, assistant, box);
-      if (!doneEvent) throw new Error('连接提前关闭，请查看服务端状态');
+      if (!doneEvent) throw new Error('Connection closed early. Check the server status.');
       // Whole, the reply highlights a fence it left open.
       renderMarkdown(box.querySelector('.content'), assistant.content);
       box.querySelector('.waiting').hidden = true;
       messages.push(assistant);
-      persist(text || pendingAttachments[0]?.name || '图片');
+      persist(text || pendingAttachments[0]?.name || 'Image');
     } catch (error) {
       messages.pop();
       userBox.remove();

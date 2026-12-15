@@ -14,14 +14,14 @@ pub const DEFAULT_CTX: u32 = 524288;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Splash 4090 D · Windows / SM89 SASS / Seppia DFlash2",
+    about = "SEP-SPLASH · Windows / RTX 4090 D 48 GB / DFlash2",
     disable_help_subcommand = true
 )]
 pub struct Cli {
     #[arg(
         long,
         global = true,
-        help = "模型目录配置，默认读取程序旁的 models.json"
+        help = "Model catalog path. Defaults to models.json beside the executable"
     )]
     pub config: Option<PathBuf>,
     #[command(subcommand)]
@@ -29,13 +29,13 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 pub enum Action {
-    #[command(about = "启动模型和本地聊天页")]
+    #[command(about = "Run the model and local chat interface")]
     Serve(Box<Serve>),
-    #[command(about = "显示模型编号、文件和投影状态")]
+    #[command(about = "List model IDs and check model and projector files")]
     List,
-    #[command(about = "检查模型、CUDA 驱动、动态库和密钥文件")]
+    #[command(about = "Check model files, CUDA driver, runtime libraries and API key file")]
     Doctor,
-    #[command(about = "安全停止空闲的 Splash 服务")]
+    #[command(about = "Stop an idle SEP-SPLASH server")]
     Stop {
         #[arg(long, default_value_t = 8080)]
         port: u16,
@@ -48,7 +48,7 @@ pub struct Serve {
         short,
         long,
         default_value = "1",
-        help = "编号、模型 ID，或与 --model-dir 一起指定自定义名称"
+        help = "Model number, ID, or custom name when using --model-dir"
     )]
     pub model: String,
     #[arg(long)]
@@ -75,40 +75,40 @@ pub struct Serve {
     pub no_webui: bool,
     #[arg(long)]
     pub api_key_file: Option<PathBuf>,
-    #[arg(long,help="GPU 权重与工作区预算，如 44G",value_parser=budget)]
+    #[arg(long,help="GPU memory budget for weights and workspace, e.g. 44G",value_parser=budget)]
     pub max_memory: Option<u64>,
-    #[arg(long, help = "使用 CPU 暂存逐层嵌入表，用于对照")]
+    #[arg(long, help = "Stage per-layer embedding tables on the CPU for comparison")]
     pub host_ple: bool,
     #[arg(long, default_value = "auto", value_parser = ["auto","off","packed","up","down","dense","experts","prefill","decode","qsa"],
-          help = "4090 D 机器码，auto 自动选择，off 恢复通用 CUDA，其他选项用于逐项测试")]
+          help = "SM89 kernels for RTX 4090 D. Use auto for automatic selection, off for standard CUDA, or select a path to test")]
     pub machine: String,
-    #[arg(long, help = "始终计算完整词表，关闭贪心树验证的候选筛选缓存")]
+    #[arg(long, help = "Compute the full vocabulary and disable candidate screening during greedy tree verification")]
     pub full_vocab: bool,
     #[arg(
         long,
-        help = "禁用 DFlash2 草稿的 Q8_0 转 Q4 加速，主模型始终保留原精度"
+        help = "Disable Q8_0 to Q4 acceleration for the DFlash2 draft. Main model precision is unchanged"
     )]
     pub no_draft_q4: bool,
-    #[arg(long, help = "结合 DFlash2 与已出现的文本片段，适合复写任务")]
+    #[arg(long, help = "Combine DFlash2 with suffix matching for repeated text")]
     pub suffix: bool,
-    #[arg(long, help = "关闭树验证，保留 DFlash2 线性验证")]
+    #[arg(long, help = "Use linear DFlash2 verification instead of a tree")]
     pub linear: bool,
     #[arg(long)]
     pub gpu_embed: bool,
-    #[arg(long, help = "关闭 Splash 在线校准，用固定验证树做对照")]
+    #[arg(long, help = "Use a fixed verification tree without online calibration")]
     pub no_calibration: bool,
-    #[arg(long, help = "使用上一轮的候选概率估计验证规模，供吞吐对照")]
+    #[arg(long, help = "Use the previous draft probabilities to size the verification tree")]
     pub lagged_budget: bool,
     #[arg(
         long,
         conflicts_with = "lagged_budget",
-        help = "按各档验证规模实测耗时，选择每毫秒预计输出最多的验证树"
+        help = "Choose the tree with the highest expected tokens per millisecond using measured durations"
     )]
     pub step_table: bool,
     #[arg(
         long,
         default_value_t = 1.0,
-        help = "验证一行的相对成本系数，范围 0.1 到 3.0"
+        help = "Relative cost per additional verification row, from 0.1 to 3.0"
     )]
     pub budget_scale: f32,
     #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u8).range(2..=8))]
@@ -132,7 +132,7 @@ fn context(s: &str) -> Result<u32, String> {
         s.parse().ok()
     };
     n.filter(|x| (1024..=1048576).contains(x))
-        .ok_or("上下文需在 1024–1048576 范围内".into())
+        .ok_or("Context size must be between 1024 and 1048576 tokens".into())
 }
 fn duration(s: &str) -> Result<Duration, String> {
     if s == "off" || s == "0" {
@@ -150,7 +150,7 @@ fn duration(s: &str) -> Result<Duration, String> {
         .and_then(|v| v.checked_mul(mul))
         .filter(|&v| v > 0 && v <= 604800)
         .map(Duration::from_secs)
-        .ok_or("使用 off、30s、10m 或 1h".into())
+        .ok_or("Use off, 30s, 10m or 1h".into())
 }
 fn budget(s: &str) -> Result<u64, String> {
     let s = s.trim().to_uppercase();
@@ -165,7 +165,7 @@ fn budget(s: &str) -> Result<u64, String> {
         .ok()
         .and_then(|n| n.checked_mul(m))
         .filter(|v| *v >= 1 << 30)
-        .ok_or("显存预算示例 44G".into())
+        .ok_or("Specify a memory budget such as 44G".into())
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,33 +178,33 @@ pub struct Model {
     pub vision: Option<PathBuf>,
 }
 pub fn home() -> Result<PathBuf> {
-    Ok(env::current_exe()?.parent().context("缺少程序目录")?.into())
+    Ok(env::current_exe()?.parent().context("Executable directory unavailable")?.into())
 }
 pub fn key_path() -> Result<PathBuf> {
     Ok(
-        PathBuf::from(env::var_os("APPDATA").context("缺少 APPDATA")?)
+        PathBuf::from(env::var_os("APPDATA").context("APPDATA is not set")?)
             .join("SEP-SPLASH/api-key.txt"),
     )
 }
 pub fn secret(path: &Path) -> Result<String> {
     let key =
-        fs::read_to_string(path).with_context(|| format!("无法读取密钥文件 {}", path.display()))?;
+        fs::read_to_string(path).with_context(|| format!("Cannot read API key file {}", path.display()))?;
     let key = key.trim_start_matches('\u{feff}').trim();
     ensure!(
         !key.is_empty() && key.bytes().all(|c| (33..=126).contains(&c)),
-        "密钥文件应为一行非空 ASCII 文本"
+        "The API key must be one nonempty line of printable ASCII without spaces"
     );
     Ok(key.into())
 }
 fn check_gguf(path: &Path) -> Result<()> {
-    let mut fd = fs::File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let mut fd = fs::File::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let mut head = [0; 8];
     fd.read_exact(&mut head)?;
     ensure!(
         &head[..4] == b"GGUF"
             && [2, 3].contains(&u32::from_le_bytes(head[4..8].try_into()?))
             && fd.metadata()?.len() > 1024,
-        "无效的 GGUF 文件 {}",
+        "Invalid GGUF file {}",
         path.display()
     );
     Ok(())
@@ -256,13 +256,13 @@ impl Model {
     }
     pub fn verify(&self) -> Result<()> {
         if self.model.is_dir() {
-            ensure!(self.model.join("config.json").is_file(), "缺少模型配置");
+            ensure!(self.model.join("config.json").is_file(), "Missing model configuration");
         } else {
             check_gguf(&self.model)?;
             let name = self.model.file_name().unwrap_or_default().to_string_lossy();
             if let Some((prefix, tail)) = name.rsplit_once("-00001-of-") {
                 let total = tail.trim_end_matches(".gguf").parse::<u32>()?;
-                ensure!((1..=1024).contains(&total), "分卷数异常");
+                ensure!((1..=1024).contains(&total), "Invalid shard count");
                 for i in 2..=total {
                     check_gguf(
                         &self
@@ -278,14 +278,14 @@ impl Model {
         if let Some(dir) = &self.draft {
             let cfg = dir.join("config.json");
             let _: Value = serde_json::from_slice(
-                &fs::read(&cfg).with_context(|| format!("缺少 {}", cfg.display()))?,
+                &fs::read(&cfg).with_context(|| format!("Missing {}", cfg.display()))?,
             )?;
             ensure!(
                 fs::metadata(dir.join("model.safetensors"))
-                    .context("缺少 DFlash2 权重")?
+                    .context("Missing DFlash2 weights")?
                     .len()
                     > 1024,
-                "无效的 DFlash2 文件"
+                "Invalid DFlash2 file"
             );
         }
         Ok(())
@@ -328,15 +328,15 @@ pub fn catalog(path: Option<&Path>) -> Result<Vec<Model>> {
     } else if path == default {
         serde_json::from_str(include_str!("../config/models.example.json"))?
     } else {
-        bail!("找不到 {}", path.display())
+        bail!("File not found at {}", path.display())
     };
-    ensure!(!models.is_empty(), "未配置模型");
+    ensure!(!models.is_empty(), "No models configured");
     let mut ids = std::collections::HashSet::new();
     for m in &models {
         for id in [&m.id, &m.key] {
             ensure!(
                 !id.trim().is_empty() && ids.insert(id.clone()),
-                "模型 ID 或编号重复或无效"
+                "Invalid or duplicate model ID or number"
             );
         }
     }
@@ -348,7 +348,7 @@ pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
             && s.tree_temp.is_finite()
             && (0.1..=5.).contains(&s.tree_temp)
             && (0.01..=1.0).contains(&s.decay),
-        "无效的树验证参数"
+        "Invalid verification tree parameters"
     );
     if let Some(path) = &s.model_dir {
         *models = vec![Model {
@@ -363,7 +363,7 @@ pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
     let i = models
         .iter()
         .position(|m| m.matches(&s.model))
-        .context("找不到指定模型，请用 splash list 查看")?;
+        .context("Unknown model. Run splash list to see available models.")?;
     if let Some(path) = &s.mmproj {
         models[i].vision = Some(path.clone());
     }
@@ -379,7 +379,7 @@ pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
         check_gguf(path)?;
         ensure!(
             models.len() == 1,
-            "使用 LoRA 时请通过 --model-dir 单独指定基础模型"
+            "Use --model-dir to specify a single base model when using LoRA"
         );
     }
     models[i].verify()?;

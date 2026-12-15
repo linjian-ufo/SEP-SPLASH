@@ -144,7 +144,7 @@ async fn route(
     if let Some(origin) = h.get(header::ORIGIN)
         && origin.as_bytes() != format!("http://{host}").as_bytes()
     {
-        return error(403, "跨站请求已拒绝", anthropic);
+        return error(403, "Cross-site request rejected", anthropic);
     }
     if method == Method::GET {
         if path == "/health" {
@@ -188,10 +188,10 @@ async fn route(
         }
     }
     if !app.authorized(h, local) {
-        return error(401, "需要有效的 API 密钥", anthropic);
+        return error(401, "A valid API key is required", anthropic);
     }
     if path.starts_with("/admin/") && !local {
-        return error(403, "管理操作仅限本机", false);
+        return error(403, "Administrative requests are restricted to localhost", false);
     }
     if let Some(id) = path.strip_prefix("/v1/responses/")
         && (method == Method::GET || method == Method::DELETE)
@@ -248,27 +248,27 @@ async fn route(
         });
     let buf = match to_bytes(req.into_body(), 32 << 20).await {
         Ok(b) => b,
-        Err(_) => return error(413, "请求体不能超过 32 MiB", anthropic),
+        Err(_) => return error(413, "Request body exceeds 32 MiB", anthropic),
     };
     if !buf.is_empty() && !is_json {
-        return error(415, "请发送 application/json", anthropic);
+        return error(415, "Set the content type to application/json", anthropic);
     }
     let mut body: Value = if buf.is_empty() && matches!(mode, "release" | "stop") {
         json!({})
     } else {
         match serde_json::from_slice(&buf) {
             Ok(b) => b,
-            Err(_) => return error(400, "JSON 格式无效", anthropic),
+            Err(_) => return error(400, "Invalid JSON", anthropic),
         }
     };
     if matches!(mode, "release" | "stop") && body != json!({}) {
-        return error(400, "此操作无需请求参数", false);
+        return error(400, "This operation takes no arguments", false);
     }
     if mode == "stop" {
         return if fleet.shutdown(false) {
             Json(json!({"stopping":true})).into_response()
         } else {
-            error(409, "有任务正在运行或等待", false)
+            error(409, "Requests are running or queued", false)
         };
     }
     if let Err(e) = normalize(mode, &mut body) {
@@ -304,13 +304,13 @@ async fn route(
     let (tx, mut rx) = mpsc::channel(128);
     let flag = match fleet.lib.flag() {
         Ok(f) => f,
-        Err(_) => return error(503, "取消信号不可用", anthropic),
+        Err(_) => return error(503, "Cancellation is unavailable", anthropic),
     };
     let guard = Cancel(flag.clone());
     let bytes = serde_json::to_vec(&body).unwrap();
     drop(body);
     if bytes.len() > 34 << 20 {
-        return error(413, "累积输入过大", anthropic);
+        return error(413, "Combined input is too large", anthropic);
     }
     if let Err((code, msg)) = fleet.admit(Job {
         mode,
@@ -325,7 +325,7 @@ async fn route(
         return error(code, msg, anthropic);
     }
     let Some((status, frame)) = rx.recv().await else {
-        return error(503, "推理中断", anthropic);
+        return error(503, "Inference interrupted", anthropic);
     };
     if status == 100 {
         let all = stream::once(async move { frame })

@@ -27,7 +27,7 @@ get_filename_component(ADA_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../machine" ABSOLUTE
 set(ADA_OUT "${CMAKE_BINARY_DIR}/native89")
 file(GLOB_RECURSE ADA_HEADERS CONFIGURE_DEPENDS "${SEPP_DIR}/src/kernels/*.cuh" "${SEPP_DIR}/src/kernels/*.h")
 add_custom_command(OUTPUT "${ADA_OUT}/ada89_blob.inc"
-    BYPRODUCTS "${ADA_OUT}/ada89.cubin" "${ADA_OUT}/ada89.json" "${ADA_OUT}/ada89.disasm"
+    BYPRODUCTS "${ADA_OUT}/ada89.cubin" "${ADA_OUT}/ada89.json"
     COMMAND "${Python3_EXECUTABLE}" -X utf8 "${ADA_SRC}/assemble.py" "${ADA_OUT}"
     DEPENDS "${ADA_SRC}/assemble.py" "${ADA_SRC}/convert.sass" "${ADA_SRC}/stream.sass" "${ADA_SRC}/dot.sass"
         "${ADA_SRC}/dense.cuh" "${ADA_SRC}/hc.cuh" "${ADA_SRC}/qsa.cuh" "${ADA_SRC}/query.sass"

@@ -60,10 +60,10 @@ fn stop(port: u16) -> Result<()> {
             l.strip_prefix("set-cookie: ada89_")
                 .and_then(|x| x.split(';').next())
         })
-        .context("未找到 Splash 4090 D 本机会话，未停止任何服务。禁用网页时请在原窗口按 Ctrl+C")?;
+        .context("No local SEP-SPLASH session found. No service was stopped. If the web UI is disabled, press Ctrl+C in the server console.")?;
     ensure!(
         cookie.len() == 65 && cookie.chars().all(|c| c.is_ascii_hexdigit() || c == '='),
-        "会话无效"
+        "Invalid session"
     );
     let mut c = connect()?;
     write!(
@@ -74,10 +74,10 @@ fn stop(port: u16) -> Result<()> {
     BufReader::new(c).read_line(&mut status)?;
     ensure!(
         status.contains(" 200 "),
-        "无法停止，可能有任务正在运行。{}",
+        "Unable to stop the server. A request may be in progress. {}",
         status.trim()
     );
-    println!("已通知 Splash 4090 D 释放模型并退出。");
+    println!("Asked SEP-SPLASH to unload the model and exit.");
     Ok(())
 }
 async fn serve(mut models: Vec<Model>, s: Serve) -> Result<()> {
@@ -88,13 +88,13 @@ async fn serve(mut models: Vec<Model>, s: Serve) -> Result<()> {
         .await
         .with_context(|| {
             format!(
-                "{}:{port} 绑定失败，未停止原服务。可传 --port 改用其他端口",
+                "Cannot bind to {}:{port}. Existing services are still running. Select another port with --port.",
                 s.host
             )
         })?;
     let open = !s.no_browser && !s.no_webui;
     println!(
-        "Splash 4090 D · {}:{port} · API 密钥认证已启用 · Ctrl+C 退出",
+        "SEP-SPLASH · {}:{port} · API key authentication enabled · Ctrl+C to exit",
         s.host
     );
     let (fleet, worker) = Fleet::start(s, models, i)?;
@@ -125,7 +125,7 @@ async fn serve(mut models: Vec<Model>, s: Serve) -> Result<()> {
     fleet.shutdown(true);
     worker
         .join()
-        .map_err(|_| anyhow::anyhow!("推理线程异常退出"))?;
+        .map_err(|_| anyhow::anyhow!("The inference thread exited unexpectedly"))?;
     res?;
     Ok(())
 }
@@ -163,10 +163,10 @@ async fn main() -> Result<()> {
                     .creation_flags(0x08000000)
                     .output()?;
                 println!("{}", String::from_utf8_lossy(&out.stdout));
-                ensure!(out.status.success(), "未检测到 NVIDIA 驱动");
+                ensure!(out.status.success(), "NVIDIA driver not detected");
                 if let Some(mem) = gpu::memory() {
                     println!(
-                        "NVML · 可用 {} MiB · 已用 {} MiB · 驱动保留 {} MiB",
+                        "NVML · {} MiB free · {} MiB used · {} MiB reserved by the driver",
                         mem.free >> 20,
                         mem.used >> 20,
                         mem.reserved >> 20
@@ -176,13 +176,13 @@ async fn main() -> Result<()> {
                 let key = config::key_path()?;
                 config::secret(&key)?;
                 println!(
-                    "CUDA DLL 与 Rust ABI 兼容 · 密钥文件可读 {} · 默认上下文 {}",
+                    "CUDA DLL and Rust ABI match · Key file readable at {} · Default context {} tokens",
                     key.display(),
                     config::DEFAULT_CTX
                 );
             }
             if !good {
-                bail!("部分模型或附件不可用");
+                bail!("Some models or companion files are unavailable");
             }
             return Ok(());
         }

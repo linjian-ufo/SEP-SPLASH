@@ -143,20 +143,20 @@ impl Fleet {
     pub fn admit(&self, mut job: Job) -> Result<(), (u16, &'static str)> {
         let mut s = self.state.lock().unwrap();
         if s.stopping {
-            return Err((503, "服务正在停止"));
+            return Err((503, "The server is shutting down"));
         }
         s.queue.retain(|j| !j.tx.is_closed());
         if s.phase == "switching" {
-            return Err((409, "模型切换中"));
+            return Err((409, "Switching models"));
         }
         if s.queue.len() >= MAX_QUEUE {
-            return Err((429, "请求队列已满"));
+            return Err((429, "The request queue is full"));
         }
         if matches!(job.mode, "release" | "load") && (s.busy || !s.queue.is_empty()) {
-            return Err((409, "当前有运行或排队的任务"));
+            return Err((409, "Requests are running or queued"));
         }
         if s.queue.iter().any(|j| matches!(j.mode, "load" | "release")) {
-            return Err((409, "模型切换中"));
+            return Err((409, "Switching models"));
         }
         if job.mode != "load" {
             if job.index != usize::MAX && job.index != s.index {
@@ -189,21 +189,21 @@ impl Fleet {
         if let (Some(free), Some(required)) = (free_mib, m.min_free_mib(&self.settings)) {
             ensure!(
                 free >= required,
-                "GPU 可用显存仅 {} MiB，这个配置约需 {} MiB。请释放其他程序占用的显存后重试。",
+                "Only {} MiB of GPU memory is available. This configuration needs about {} MiB. Free some GPU memory and retry.",
                 free,
                 required
             );
         }
         let start = Instant::now();
         eprintln!(
-            "正在加载 [{}] {} · {} tokens",
+            "Loading [{}] {} · {} tokens",
             m.key, m.label, self.settings.max_context
         );
         let cfg = m.native_config(&self.settings, free_mib);
         let (engine, mut stats) = self.lib.open(cfg)?;
         ensure!(
             stats["kv"]["max_tokens"] == self.settings.max_context,
-            "运行时上下文大小不符"
+            "The runtime context size differs from the requested size"
         );
         stats["load_seconds"] = json!(start.elapsed().as_secs_f64());
         eprintln!(
@@ -260,7 +260,7 @@ impl Fleet {
         s.phase = "released";
         s.stats = Value::Null;
         s.problem = None;
-        eprintln!("模型已卸载，下一次请求会自动恢复。");
+        eprintln!("Model unloaded. The next request will reload it.");
     }
     fn next(&self, slot: &mut Option<Engine>) -> Option<Job> {
         let mut s = self.state.lock().unwrap();
@@ -303,7 +303,7 @@ impl Fleet {
     fn work(&self, i: usize) {
         let mut slot = None;
         if let Err(e) = self.switch(i, &mut slot) {
-            eprintln!("首次加载失败: {e:#}");
+            eprintln!("Initial load failed. {e:#}");
             let mut s = self.state.lock().unwrap();
             s.phase = "failed";
             s.problem = Some(format!("{e:#}"));
@@ -365,7 +365,7 @@ impl Fleet {
         if job.tx.is_closed() {
             return Ok(());
         }
-        let engine = slot.as_mut().context("模型未加载")?;
+        let engine = slot.as_mut().context("No model loaded")?;
         let mut failed = false;
         engine.call(job.mode, &job.bytes, &job.flag, |code, buf| {
             failed |= code >= 400;
