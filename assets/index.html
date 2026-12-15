@@ -247,6 +247,8 @@
   <div id="engine-status" role="status"><i></i><span id="engine-text">Connecting</span></div>
 </div>
 <div id="notice" role="alert" hidden></div>
+<div id="video-notice" role="alert" hidden></div>
+<div id="video-drop" hidden>Drop images or videos here</div>
 <main><div id="chat"></div></main>
 <form id="form">
   <button id="scroll-bottom" type="button" hidden aria-label="Jump to latest message">&#8595; Jump to latest</button>
@@ -256,6 +258,18 @@
   <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden>
   <div class="composer">
     <div id="attachments" aria-label="Attachments"></div>
+    <div id="video-options" hidden aria-label="Video settings">
+      <label>Quality<select id="video-preset" aria-label="Video preset">
+        <option value="realtime">Low latency</option><option value="balanced" selected>Balanced</option><option value="detail">Detail</option>
+      </select></label>
+      <label>Rate<input type="number" id="video-fps" min="0.01" max="60" step="any" value="2" aria-label="Sampled frames per second" required>fps</label>
+      <label title="Prioritize frames at scene changes"><input type="checkbox" id="video-scene" checked>Scene detection</label>
+      <label id="speech-label"><input type="checkbox" id="video-speech" checked>Local transcription</label>
+      <select id="video-language" aria-label="Spoken language">
+        <option value="zh">Chinese</option><option value="auto" selected>Auto-detect</option><option value="en">English</option>
+        <option value="ja">Japanese</option><option value="ko">Korean</option><option value="es">Spanish</option>
+      </select>
+    </div>
     <textarea id="input" rows="1" placeholder="Ask a question or paste an image…" autofocus></textarea>
   </div>
   <div class="toolbar">
@@ -278,6 +292,7 @@
   </div>
 </form>
 
+<script src="chat-assets/video.js"></script>
 <script src="chat-assets/markdown-it-15.0.2.min.js"></script>
 <script src="chat-assets/highlight-11.12.0.min.js"></script>
 <script src="chat-assets/markdown-links.js"></script>
@@ -392,7 +407,8 @@
       imagesAccepted = modalities.includes('image');
       pdfsAccepted = modalities.includes('pdf');
       limits = model.limits ?? null;
-      attach.hidden = !imagesAccepted && !pdfsAccepted;
+      VideoUI.configure(model);
+      attach.hidden = !imagesAccepted && !pdfsAccepted && !VideoUI.enabled();
       attachments = attachments.filter(attachment => takes(attachment.type));
       renderAttachments();
       showEfforts(model.reasoning);
@@ -514,10 +530,11 @@
   function save() {
     conversations.sort((a, b) => b.updated - a.updated);
     conversations = conversations.slice(0, 20);
+    VideoUI.prune();
     // A text past the browser's longest string is as unsaved as a full store.
     const saved = value => {
       try {
-        return storageSet(storeKey, JSON.stringify(value));
+        return storageSet(storeKey, JSON.stringify(value, VideoUI.stored));
       } catch {
         return false;
       }
@@ -552,9 +569,10 @@
   }
 
   function userParts(content) {
-    if (typeof content === 'string') return {text: content, images: [], files: []};
+    if (typeof content === 'string') return {text: content, images: [], files: [], videos: []};
     return {
       text: content.filter(part => part.type === 'text').map(part => part.text).join('\n'),
+      videos: content.filter(part => part.type === 'video_url').map(part => part.video_url.url),
       images: content.filter(part => part.type === 'image_url').map(part => part.image_url.url),
       files: content.filter(part => part.type === 'file').map(part => part.file.filename || 'PDF')
     };
@@ -722,14 +740,14 @@
     const box = message.role === 'assistant' ? assistantBox(message, live) : document.createElement('div');
     if (message.role !== 'assistant') {
       box.className = `message ${message.role}`;
-      const {text, images, files} = userParts(message.content);
+      const {text, images, files, videos} = userParts(message.content);
       if (text) {
         const content = document.createElement('div');
         content.className = 'user-text';
         content.textContent = text;
         box.append(content);
       }
-      if (images.length || files.length) {
+      if (images.length || files.length || videos.length) {
         const gallery = document.createElement('div');
         gallery.className = 'user-attachments';
         images.forEach(url => {
@@ -738,6 +756,7 @@
           image.alt = 'Attached image';
           gallery.append(image);
         });
+        videos.forEach(url => gallery.append(VideoUI.card(VideoUI.find(url))));
         files.forEach(name => gallery.append(fileChip('user-file', name, 'PDF')));
         box.append(gallery);
       }
@@ -858,13 +877,15 @@
     attachments.forEach(attachment => {
       const pdf = attachment.type === 'application/pdf';
       const item = document.createElement('div');
-      item.className = pdf ? 'attachment pdf' : 'attachment';
-      const name = attachment.name || (pdf ? 'Attached PDF' : 'Attached image');
+      item.className = VideoUI.isVideo(attachment) ? 'attachment video' : pdf ? 'attachment pdf' : 'attachment';
+      const name = attachment.name || (VideoUI.isVideo(attachment) ? 'Attached video' : pdf ? 'Attached PDF' : 'Attached image');
       const limit = overLimit(attachment);
       item.title = limit ? `${name} exceeds the ${size(limit)} size limit` : name;
       const status = attachment.error ? 'Read failed' : limit ? 'File too large' : null;
       let preview;
-      if (pdf) {
+      if (VideoUI.isVideo(attachment)) {
+        preview = limit ? fileChip('attachment-file', name, 'Video exceeds 1 GiB', true) : VideoUI.card(attachment,true);
+      } else if (pdf) {
         preview = fileChip('attachment-file', name, status ?? size(attachment.bytes), Boolean(status));
       } else if (attachment.url && !status) {
         preview = document.createElement('img');
@@ -882,16 +903,19 @@
       remove.setAttribute('aria-label', `Remove ${name}`);
       remove.textContent = '\u00d7';
       remove.addEventListener('click', () => {
+        VideoUI.release(attachment);
         attachments = attachments.filter(value => value !== attachment);
         renderAttachments();
       });
       item.append(preview, remove);
       attachmentsBox.append(item);
     });
+    VideoUI.panelState();
     updateComposer();
   }
 
   function clearAttachments() {
+    attachments.forEach(VideoUI.release);
     attachments = [];
     fileInput.value = '';
     renderAttachments();
@@ -899,13 +923,14 @@
 
   // Whether the model takes a file of `type`: an image or a PDF.
   function takes(type) {
+    if (type.startsWith('video/')) return VideoUI.enabled();
     return type === 'application/pdf' ? pdfsAccepted : type.startsWith('image/') && imagesAccepted;
   }
 
   // The limit, from /v1/models, that an image or a PDF is larger than; the
   // server checks the rest, a PDF's pages among them, and says why it refuses.
   function overLimit(attachment) {
-    const limit = attachment.type === 'application/pdf' ? limits?.pdf_bytes : limits?.image_bytes;
+    const limit = VideoUI.isVideo(attachment) ? limits?.video_bytes : attachment.type === 'application/pdf' ? limits?.pdf_bytes : limits?.image_bytes;
     return limit !== undefined && attachment.bytes > limit ? limit : null;
   }
 
@@ -921,17 +946,20 @@
   // Attaches the images and PDFs the model takes, read in the order chosen;
   // one over its limit stays unread, to be taken off.
   async function addFiles(files) {
-    const taken = Array.from(files).filter(file => takes(file.type));
+    const all = Array.from(files);
+    if (!VideoUI.accepts(all)) return;
+    const taken = all.filter(file => takes(VideoUI.typeFor(file)));
     if (!taken.length) return;
     // Readers update stable entries, even if rollback moves them to a new draft.
-    const selected = taken.map(file => ({name: file.name, type: file.type, bytes: file.size, url: null, error: false}));
+    const selected = taken.map(file => ({name: file.name, type: VideoUI.typeFor(file), bytes: file.size, url: null, error: false}));
     attachments.push(...selected);
     renderAttachments();
     await Promise.all(taken.map(async (file, index) => {
       const attachment = selected[index];
       if (overLimit(attachment)) return;
       try {
-        attachment.url = await readFile(file);
+        if (VideoUI.isVideo(attachment)) await VideoUI.upload(attachment, file);
+        else attachment.url = await readFile(file);
       } catch {
         attachment.error = true;
       }
@@ -999,11 +1027,12 @@
 
   async function complete() {
     if (controller || !canSend()) return;
+    if (!form.reportValidity()) return;
     const text = input.value.trim();
     const pendingAttachments = attachments;
     const content = pendingAttachments.length ? [
       ...(text ? [{type: 'text', text}] : []),
-      ...pendingAttachments.map(attachment => attachment.type === 'application/pdf'
+      ...pendingAttachments.map(attachment => VideoUI.isVideo(attachment) ? VideoUI.makePart(attachment) : attachment.type === 'application/pdf'
         ? {type: 'file', file: {filename: attachment.name, file_data: attachment.url}}
         : {type: 'image_url', image_url: {url: attachment.url}})
     ] : text;
@@ -1022,6 +1051,10 @@
     controller = new AbortController();
     setRunning(true);
     try {
+      if (VideoUI.parts(messages).length) {
+        VideoUI.status(box,'Analyzing the video timeline…');
+        await VideoUI.renew(controller.signal);
+      }
       const response = await fetch('v1/chat/completions', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-Splash-Priority': 'foreground', ...authorization()},
@@ -1031,6 +1064,7 @@
       });
       askForKeyIfUnauthorized(response);
       if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
+      VideoUI.report(box,response);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -1049,7 +1083,7 @@
       renderMarkdown(box.querySelector('.content'), assistant.content);
       box.querySelector('.waiting').hidden = true;
       messages.push(assistant);
-      persist(text || pendingAttachments[0]?.name || 'Image');
+      persist(text || (pendingAttachments.some(VideoUI.isVideo) ? 'Video chat' : pendingAttachments[0]?.name) || 'Image');
     } catch (error) {
       messages.pop();
       userBox.remove();

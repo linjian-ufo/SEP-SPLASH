@@ -5,6 +5,7 @@ mod gpu;
 mod protocol;
 mod scheduler;
 mod server;
+mod video;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use config::{Action, Cli, Model, Serve};

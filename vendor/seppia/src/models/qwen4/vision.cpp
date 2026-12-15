@@ -32,21 +32,33 @@ int group_size_for(gpu::VisionFormat fmt) noexcept {
     return fmt == gpu::VisionFormat::int4 ? vk::k_int4_group : vk::k_weight_group;
 }
 
-void pack_patch_embed(const checkpoint::Bundle& b, std::byte* dst) {
+// The still-image path folds equal input frames. Preserve the two learned
+// 16x16xRGB temporal slices separately for Qwen4 video patches. Both GGUF
+// planes and the [out, channel, time, h, w] checkpoint use [out, time, RGBHW]
+// after packing. The CUDA patchifier emits that same order.
+bool pack_patch_embed(const checkpoint::Bundle& b, std::byte* dst, std::byte* video) {
     constexpr std::size_t k_elems =
         static_cast<std::size_t>(vk::k_hidden) * static_cast<std::size_t>(vk::k_patch_dim);
     auto* out = reinterpret_cast<uint16_t*>(dst);
+    auto* pair = reinterpret_cast<uint16_t*>(video);
+    const auto store = [&](std::size_t i, float a, float b1) {
+        const auto off = (i / vk::k_patch_dim) * (2 * vk::k_patch_dim) + i % vk::k_patch_dim;
+        out[i] = f32_to_bf16(a + b1);
+        pair[off] = f32_to_bf16(a);
+        pair[off + vk::k_patch_dim] = f32_to_bf16(b1);
+    };
     if (const auto* t0 = b.find("v.patch_embd.weight")) {
         const std::vector<float> w0 = b.read_f32(t0->name);
         SEPPIA_CHECK(w0.size() == k_elems, "qwen4 vision: v.patch_embd.weight numel mismatch");
         if (const auto* t1 = b.find("v.patch_embd.weight.1")) {
             const std::vector<float> w1 = b.read_f32(t1->name);
             SEPPIA_CHECK(w1.size() == k_elems, "qwen4 vision: v.patch_embd.weight.1 numel mismatch");
-            for (std::size_t i = 0; i < k_elems; ++i) out[i] = f32_to_bf16(w0[i] + w1[i]);
+            for (std::size_t i = 0; i < k_elems; ++i) store(i, w0[i], w1[i]);
+            return true;
         } else {
             for (std::size_t i = 0; i < k_elems; ++i) out[i] = f32_to_bf16(w0[i]);
         }
-        return;
+        return false;
     }
     const auto& st = vh::require_first(b, {"model.visual.patch_embed.proj.weight"}, k_log_pfx);
     const std::vector<float> w = b.read_f32(st.name);
@@ -59,10 +71,11 @@ void pack_patch_embed(const checkpoint::Bundle& b, std::byte* dst) {
             const std::size_t src1 = ((o * 3 + c) * 2 + 1) * k_hw;
             const std::size_t dst0 = o * vk::k_patch_dim + c * k_hw;
             for (std::size_t p = 0; p < k_hw; ++p) {
-                out[dst0 + p] = f32_to_bf16(w[src0 + p] + w[src1 + p]);
+                store(dst0 + p, w[src0 + p], w[src1 + p]);
             }
         }
     }
+    return true;
 }
 
 void plan_weight_offsets(VisionWeights& w) noexcept {
@@ -74,6 +87,7 @@ void plan_weight_offsets(VisionWeights& w) noexcept {
     {
         Bump b = Bump::measure();
         w.prologue.patch_w = vh::alloc_off(b, k_h * vk::k_patch_dim * sizeof(uint16_t));
+        w.prologue.video_patch_w = vh::alloc_off(b, 2 * k_h * vk::k_patch_dim * sizeof(uint16_t));
         w.prologue.patch_b = vh::alloc_off(b, k_h * sizeof(float));
         w.prologue.pos = vh::alloc_off(
             b, static_cast<std::size_t>(vk::k_pos_grid) * vk::k_pos_grid * k_h * sizeof(float));
@@ -168,7 +182,7 @@ VisionWeights load_vision_weights(const std::filesystem::path& path, gpu::Vision
     };
 
     std::byte* pb = base + w.prologue_off;
-    pack_patch_embed(bundle, pb + w.prologue.patch_w);
+    w.has_temporal = pack_patch_embed(bundle, pb + w.prologue.patch_w, pb + w.prologue.video_patch_w);
     put_vec(pb, w.prologue.patch_b, {"model.visual.patch_embed.proj.bias", "v.patch_embd.bias"},
             k_h, k_h);
     const std::size_t pos_elems = static_cast<std::size_t>(vk::k_pos_grid) * vk::k_pos_grid * k_h;
@@ -298,7 +312,12 @@ VisionEncoder::VisionEncoder(const std::filesystem::path& path, const gpu::Facts
           path, fmt == gpu::VisionFormat::auto_pick ? gpu::VisionFormat::int8 : fmt,
           allow_resident, stream)) {}
 
-cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int width_px) {
+cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int width_px, bool temporal) {
+    if (temporal && !weights_.has_temporal) {
+        throw std::invalid_argument("Qwen4 video requires an mmproj with both temporal patch weights");
+    }
+    const int planes = temporal ? 2 : 1;
+    const int patch_dim = planes * vk::k_patch_dim;
     SEPPIA_CHECK(rgb != nullptr && height_px > 0 && width_px > 0,
                  "qwen4::VisionEncoder::encode: invalid image");
     const auto t0 = std::chrono::steady_clock::now();
@@ -316,7 +335,7 @@ cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int 
     const bool use_fp8 = has_row_scales && facts_.has_fp8;
     const bool resident = w.is_resident();
     const std::size_t stage_bytes =
-        resident ? 0 : std::max(std::size_t{2} * w.layer_stride_bytes, w.epilogue_bytes);
+        resident ? 0 : std::max({2 * w.layer_stride_bytes, w.epilogue_bytes, w.layer_stride_bytes + w.prologue_bytes});
 
     cuda::DeviceBuffer out(static_cast<std::size_t>(tiles_padded) * vk::k_llm_hidden *
                            sizeof(uint16_t));
@@ -348,14 +367,14 @@ cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int 
 
         {
             auto pro = c.scope();
-            auto pixels = c.alloc<uint8_t>(height_px, width_px * 3);
-            auto patches_bf16 = c.alloc<uint16_t>(sp, vk::k_patch_dim);
+            auto pixels = c.alloc<uint8_t>(height_px * planes, width_px * 3);
+            auto patches_bf16 = c.alloc<uint16_t>(sp, patch_dim);
             if (!c.is_measuring()) {
                 CUDA_CHECK(cudaMemcpyAsync(inv_freq.data, w.inv_freq.data(),
                                            w.inv_freq.size() * sizeof(float),
                                            cudaMemcpyHostToDevice, c.stream));
                 CUDA_CHECK(cudaMemcpyAsync(pixels.data, rgb,
-                                           static_cast<std::size_t>(height_px) * width_px * 3,
+                                           static_cast<std::size_t>(height_px) * width_px * 3 * planes,
                                            cudaMemcpyHostToDevice, c.stream));
                 streamer_.begin_prologue_and_layer0(w.storage, slots[1], slots[0], w.prologue_off,
                                                     w.prologue_bytes, w.layers_off,
@@ -363,14 +382,14 @@ cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int 
 
                 const std::byte* pb =
                     resident ? (w.storage.resident_base() + w.prologue_off) : slots[1];
-                const auto* patch_w = reinterpret_cast<const uint16_t*>(pb + w.prologue.patch_w);
+                const auto* patch_w = reinterpret_cast<const uint16_t*>(pb + (temporal ? w.prologue.video_patch_w : w.prologue.patch_w));
                 const auto* patch_b = reinterpret_cast<const float*>(pb + w.prologue.patch_b);
                 const auto* pos = reinterpret_cast<const float*>(pb + w.prologue.pos);
 
                 vk::patchify(pixels.data, height_px, width_px, rows, cols, patches_bf16.data, sp,
-                             c.stream);
-                vk::gemm_bf16(patches_bf16.data, vk::k_patch_dim, patch_w, vk::k_patch_dim,
-                              gemm_f32.data, vk::k_hidden, true, sp, vk::k_hidden, vk::k_patch_dim,
+                             c.stream, temporal);
+                vk::gemm_bf16(patches_bf16.data, patch_dim, patch_w, patch_dim,
+                              gemm_f32.data, vk::k_hidden, true, sp, vk::k_hidden, patch_dim,
                               blas, c.stream);
                 vk::embed_assemble(gemm_f32.data, patch_b, pos, rows, cols, h.data, sp, c.stream);
                 streamer_.finish_prologue(w.storage, c.stream);

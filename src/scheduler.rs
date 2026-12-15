@@ -19,6 +19,7 @@ pub const MAX_QUEUE: usize = 6;
 pub struct Job {
     pub mode: &'static str,
     pub bytes: Vec<u8>,
+    pub video: crate::video::Prepared,
     pub tx: mpsc::Sender<Frame>,
     pub flag: Arc<Flag>,
     pub index: usize,
@@ -367,18 +368,27 @@ impl Fleet {
         }
         let engine = slot.as_mut().context("No model loaded")?;
         let mut failed = false;
-        engine.call(job.mode, &job.bytes, &job.flag, |code, buf| {
-            failed |= code >= 400;
-            job.tx
-                .blocking_send((code as u16, Bytes::copy_from_slice(buf)))
-                .is_ok()
-        });
+        engine.call(
+            job.mode,
+            &job.bytes,
+            &job.flag,
+            &job.video.clips,
+            |code, buf| {
+                failed |= code >= 400;
+                job.tx
+                    .blocking_send((code as u16, Bytes::copy_from_slice(buf)))
+                    .is_ok()
+            },
+        );
         if failed {
             self.state.lock().unwrap().failed += 1;
         } else if matches!(job.mode, "chat" | "text" | "responses" | "messages") {
             let mut v = engine.stats()?;
             let mut s = self.state.lock().unwrap();
             v["load_seconds"] = s.stats["load_seconds"].clone();
+            if let Some(report) = &job.video.report {
+                v["last_request"]["video"] = report.clone();
+            }
             s.completed += 1;
             s.tokens += v["last_request"]["generated_tokens"].as_u64().unwrap_or(0);
             s.reused += v["last_request"]["reused_tokens"].as_u64().unwrap_or(0);

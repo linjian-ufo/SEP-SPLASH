@@ -16,6 +16,7 @@ namespace seppia::models::qwen4 {
 
 struct VisionPrologueOffsets {
     std::size_t patch_w = 0;
+    std::size_t video_patch_w = 0;
     std::size_t patch_b = 0;
     std::size_t pos = 0;
 };
@@ -67,6 +68,7 @@ struct VisionWeights {
     vision_host::WeightStorage storage;
     std::array<float, vk::k_rope_freqs> inv_freq{};
     VisionPrologueOffsets prologue{};
+    bool has_temporal = false;
     VisionLayerOffsets layer{};
     VisionEpilogueOffsets epilogue{};
     std::size_t prologue_off = 0;
@@ -90,7 +92,7 @@ class VisionEncoder {
                   const gpu::Paths& paths, gpu::VisionFormat fmt, Stream stream,
                   bool allow_resident = false);
 
-    cuda::DeviceBuffer encode(const uint8_t* rgb, int height_px, int width_px);
+    cuda::DeviceBuffer encode(const uint8_t* rgb, int height_px, int width_px, bool temporal = false);
 
     gpu::VisionFormat format() const noexcept { return weights_.format; }
     bool is_resident() const noexcept { return weights_.is_resident(); }

@@ -122,9 +122,9 @@ void validate_prompt_images(const Prompt& prompt, bool has_vision, int tile_px) 
     int64_t end = 0;
     int64_t total_img_tokens = 0;
     for (const PromptImage& img : prompt.images) {
-        if (!img.rgb || img.height_px <= 0 || img.width_px <= 0 ||
-            img.rgb->size() != static_cast<std::size_t>(img.height_px) *
-                                   static_cast<std::size_t>(img.width_px) * 3) {
+        if (!img.pixels().data() || img.height_px <= 0 || img.width_px <= 0 ||
+            img.pixels().size() != static_cast<std::size_t>(img.height_px) *
+                                   static_cast<std::size_t>(img.width_px) * (img.video_pad_id ? 6 : 3)) {
             throw std::invalid_argument("LiveEngine::generate: invalid prompt image dimensions");
         }
         const int tokens = image::tokens(img.height_px, img.width_px, tile_px);

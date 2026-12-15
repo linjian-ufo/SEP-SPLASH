@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,11 +29,22 @@ struct BadRequest : std::runtime_error {
     int status;
 };
 
+// Non-owning descriptors. The Rust caller owns the buffers for the duration
+// of splash_run. Never dereference a pointer or filename from JSON.
+struct VideoPair {
+    const uint8_t* rgb;
+    std::size_t bytes;
+    uint32_t width, height;
+    uint32_t clip, midpoint_ms;
+};
+static_assert(sizeof(VideoPair) == 32);
+
 struct ImageOptions {
     bool enabled = true;
     image::Limits limits{};
     int max_images = 16;
     int max_total_tokens = 32768;
+    std::span<const VideoPair> video{};
 };
 
 struct ChatRequest {

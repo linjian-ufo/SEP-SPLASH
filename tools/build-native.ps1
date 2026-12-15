@@ -27,10 +27,13 @@ if ($LASTEXITCODE) {throw 'CMake configure failed'}
 if ($LASTEXITCODE) {throw 'MSVC dependency scanner setup failed'}
 $targets=@('splash_cuda')
 if ($TestKernels) {$targets+=@('splash_ple_test','check_tiles','check_layer','check_dense','check_hc','check_quant','check_qsa','check_iq','check_gate','check_fp8','check_scan','check_gqa','check_route','check_gdn','check_head','check_fold')}
+if ($TestKernels) {$targets+='splash_video_test'}
 if ($HeadBench) {$targets+='splash_head_bench'}
 & cmake --build $build --target @targets -j $Jobs
 if ($LASTEXITCODE) {throw 'CUDA build failed'}
 if ($TestKernels) {
+  & "$build\splash_video_test.exe"
+  if ($LASTEXITCODE) {throw 'CUDA temporal patch verification failed'}
   & "$build\splash_ple_test.exe"
   if ($LASTEXITCODE) {throw 'CUDA PLE verification failed'}
   $arch=(& nvidia-smi --query-gpu=compute_cap --format=csv,noheader | Select-Object -First 1)

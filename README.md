@@ -8,11 +8,21 @@
 >
 > — linjian-ufo
 
-[Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
+[Video understanding](#video-understanding) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
 
-SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
+SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, video, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
 
 > **License notice** · Seppia and its derivatives are covered by the [Business Source License 1.1](vendor/seppia/LICENSE). Review its Additional Use Grant before production use. Splash components retain the [Apache License 2.0](LICENSE-Splash).
+
+## Video understanding
+
+Drag an MP4, MOV, MKV or WebM file into chat. Ask about a specific time range, compare a still image with the video, or turn on **Live commentary** to follow playback in two-second segments. The vision encoder processes pairs of frames in time order. Optional local Whisper transcription adds the speaker’s words with timestamps.
+
+**400.6 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. Measure video sampling, transcription and end-to-end latency separately.
+
+![SEP-SPLASH video analysis of a reading playlist, showing 400.6 tok/s below the answer](media/sep-video-understanding.png)
+
+[Set up FFmpeg and local transcription](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
 
 ## Python code completion benchmark
 
@@ -67,6 +77,8 @@ Supply your own GGUF weights, compatible DFlash2 draft and vision projector. Edi
 
 The `key` field is a short model selector. The draft directory must contain `config.json` and `model.safetensors`. Set `draft` or `vision` to `null` to omit that feature. The automatic memory estimates and vocabulary screening depend on matching the [bundled profiles](config/models.example.json). Custom paths use conservative defaults. Use `--prefill-chunk` to set a batch size explicitly.
 
+For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup, codecs and optional offline speech recognition. Rebuild the application and native library together when upgrading.
+
 ### 3. Create a local API key and start the engine
 
 This example creates a random key under your Windows user profile only if the file does not exist. To use another single-line ASCII key file, pass its path to `serve --api-key-file`.
@@ -84,9 +96,9 @@ if (-not (Test-Path -LiteralPath $keyFile)) {
 .\dist\splash.exe serve --model 8 --host 127.0.0.1 --max-context 512K
 ```
 
-The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
+The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
 
-The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images and generated output. Available memory depends on your model and other applications.
+The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images, video tokens, transcripts and generated output. Available memory depends on your model and other applications.
 
 ### 4. Test the API
 
@@ -127,7 +139,8 @@ The server also supports common fields for `/v1/responses`, `/v1/messages`, `/to
 | [DFlash2](vendor/seppia/src/models/qwen4/spec.cpp) | Combines draft probabilities with feedback from the target model to update the verification budget each round. |
 | [SM89 kernels](machine/) | Accelerates supported expert projections, gated operations, routing, attention, prefill and vocabulary screening. |
 | [Native dispatch](machine/native89.cpp) | Chooses a kernel for each supported weight layout and tensor shape, with execution counters for each path. |
-| [Rust and CUDA bridge](native/bridge.cpp) | Exposes a versioned in-process API for loading, tokenization, images, streaming and cancellation. |
+| [Video pipeline](src/video/) | Samples frames around scene changes, fits timestamped pairs into the remaining context and uses NVDEC with CPU fallback. |
+| [Rust and CUDA bridge](native/bridge.cpp) | Exposes a versioned in-process API for loading, tokenization, images, temporal frame pairs, streaming and cancellation. |
 
 ## Credits and licensing
 

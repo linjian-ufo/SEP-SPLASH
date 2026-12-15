@@ -23,6 +23,7 @@ pub struct App {
     secret: [u8; 32],
     session: String,
     responses: Responses,
+    videos: Arc<crate::video::Store>,
 }
 impl App {
     pub fn router(fleet: Arc<Fleet>, key: &str) -> Router {
@@ -35,6 +36,7 @@ impl App {
                 Uuid::new_v4().simple()
             ),
             responses: Responses::default(),
+            videos: crate::video::Store::start(),
         };
         Router::new().fallback(route).with_state(Arc::new(app))
     }
@@ -68,6 +70,10 @@ fn asset(path: &str) -> Option<Response> {
         "/chat-assets/windows.css" => (
             "text/css; charset=utf-8",
             include_str!("../assets/chat-assets/windows.css"),
+        ),
+        "/chat-assets/video.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/chat-assets/video.js"),
         ),
         "/chat-assets/windows.js" => (
             "text/javascript; charset=utf-8",
@@ -167,7 +173,7 @@ async fn route(
             let mut resp = Html(include_str!("../assets/index.html")).into_response();
             let headers = resp.headers_mut();
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            headers.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"));
+            headers.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"));
             headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
             if local {
                 headers.insert(
@@ -191,7 +197,69 @@ async fn route(
         return error(401, "A valid API key is required", anthropic);
     }
     if path.starts_with("/admin/") && !local {
-        return error(403, "Administrative requests are restricted to localhost", false);
+        return error(
+            403,
+            "Administrative requests are restricted to localhost",
+            false,
+        );
+    }
+    if path == "/v1/videos" && method == Method::POST {
+        if h.get(header::CONTENT_LENGTH)
+            .and_then(|s| s.to_str().ok()?.parse::<u64>().ok())
+            .is_some_and(|n| n > crate::video::MAX_BYTES)
+        {
+            return error(413, "Video exceeds 1 GiB", false);
+        }
+        if !h
+            .get(header::CONTENT_TYPE)
+            .and_then(|s| s.to_str().ok())
+            .is_some_and(|s| s.starts_with("video/") || s == "application/octet-stream")
+        {
+            return error(
+                415,
+                "Send raw video bytes with a video/* or application/octet-stream content type",
+                false,
+            );
+        }
+        return match app.videos.upload(req.into_body()).await {
+            Ok(meta) => ([(header::CACHE_CONTROL, "no-store")], Json(meta)).into_response(),
+            Err(e) => error(400, &e.to_string(), false),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/v1/videos/") {
+        if method == Method::GET
+            && let Some(id) = rest.strip_suffix("/preview")
+        {
+            return match app.videos.preview(id).await {
+                Ok(data) => (
+                    [
+                        (header::CACHE_CONTROL, "no-store"),
+                        (header::CONTENT_TYPE, "video/mp4"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    data,
+                )
+                    .into_response(),
+                Err(e) => error(400, &e.to_string(), false),
+            };
+        }
+        if method == Method::GET
+            && let Some(id) = rest.strip_suffix("/transcript")
+            && let Some(data) = app.videos.last_transcript(id)
+        {
+            return (
+                [
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                Json(data),
+            )
+                .into_response();
+        }
+        if method == Method::DELETE && app.videos.remove(rest) {
+            return Json(json!({"deleted":true})).into_response();
+        }
+        return error(404, "video_not_found", false);
     }
     if let Some(id) = path.strip_prefix("/v1/responses/")
         && (method == Method::GET || method == Method::DELETE)
@@ -207,7 +275,11 @@ async fn route(
         let model = &fleet.models[idx];
         return match path{
             "/v1/models"=>Json(json!({"object":"list","data":[model.card(fleet.settings.max_context)]})).into_response(),
-            "/status"|"/v1/stats"=>Json(fleet.status()).into_response(),
+            "/status"|"/v1/stats"=>{
+                let mut v=fleet.status();
+                v["video_jobs"]=json!({"active":app.videos.active(),"transfers":app.videos.uploading()});
+                Json(v).into_response()
+            },
             "/metrics"=>metrics(fleet.status()).into_response(),
             "/admin/models"=>Json(json!({"selected":model.key,"models":fleet.models.iter().map(|m|json!({"key":m.key,"id":m.id,"label":m.label,"vision":m.vision.is_some()})).collect::<Vec<_>>()})).into_response(),
             p if p.strip_prefix("/v1/models/").is_some_and(|id|model.matches(id))=>Json(model.card(fleet.settings.max_context)).into_response(),
@@ -261,8 +333,19 @@ async fn route(
             Err(_) => return error(400, "Invalid JSON", anthropic),
         }
     };
+    drop(buf);
     if matches!(mode, "release" | "stop") && body != json!({}) {
         return error(400, "This operation takes no arguments", false);
+    }
+    if matches!(mode, "stop" | "load" | "release") && app.videos.active() != 0 {
+        return error(409, "Video analysis in progress. Try again shortly.", false);
+    }
+    if mode == "stop" && app.videos.uploading() != 0 {
+        return error(
+            409,
+            "An upload or preview is in progress. Try again shortly.",
+            false,
+        );
     }
     if mode == "stop" {
         return if fleet.shutdown(false) {
@@ -301,6 +384,21 @@ async fn route(
             history = Some(previous);
         }
     }
+    let video =
+        match crate::video::prepare(&app.videos, fleet, mode, &mut body, index, priority).await {
+            Ok(v) => v,
+            Err(e) => return error(400, &e.to_string(), anthropic),
+        };
+    let report = video
+        .report
+        .as_ref()
+        .and_then(|v| HeaderValue::from_str(&v.to_string()).ok());
+    let with_report = |mut response: Response| {
+        if let Some(v) = report {
+            response.headers_mut().insert("x-splash-video", v);
+        }
+        response
+    };
     let (tx, mut rx) = mpsc::channel(128);
     let flag = match fleet.lib.flag() {
         Ok(f) => f,
@@ -316,6 +414,7 @@ async fn route(
         mode,
         tx,
         bytes,
+        video,
         index,
         priority,
         flag,
@@ -344,15 +443,17 @@ async fn route(
                 b
             })
         });
-        return (
-            [
-                (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache, no-transform"),
-                (header::HeaderName::from_static("x-accel-buffering"), "no"),
-            ],
-            Body::from_stream(data),
-        )
-            .into_response();
+        return with_report(
+            (
+                [
+                    (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-cache, no-transform"),
+                    (header::HeaderName::from_static("x-accel-buffering"), "no"),
+                ],
+                Body::from_stream(data),
+            )
+                .into_response(),
+        );
     }
     if status == 200
         && let Some(h) = history
@@ -365,17 +466,19 @@ async fn route(
     } else {
         frame
     };
-    (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        frame,
+    with_report(
+        (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            frame,
+        )
+            .into_response(),
     )
-        .into_response()
 }
-struct Cancel(Arc<Flag>);
+pub(crate) struct Cancel(pub(crate) Arc<Flag>);
 impl Drop for Cancel {
     fn drop(&mut self) {
         self.0.abort()

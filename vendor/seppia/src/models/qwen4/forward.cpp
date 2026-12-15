@@ -2473,10 +2473,14 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
     const bool has_images = !req.images.empty();
     const int full_len = req.start_pos + total;
     const int32_t img_pad_id = model_.ple_image_token_id > 0 ? model_.ple_image_token_id : 248056;
+    // Keep negative, pixel-dependent IDs in the session cache. PLE, embedding
+    // lookup and draft taps instead need the model's real video placeholder.
+    std::vector<int32_t> temporal_ids;
     std::vector<int32_t> mrope_thw;
     struct EncodedImage {
         int begin = 0;
         int end = 0;
+        const PromptImage* image = nullptr;
         cuda::DeviceBuffer emb;
     };
     std::vector<EncodedImage> encoded_imgs;
@@ -2499,11 +2503,13 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                 if (c_pos + n_im > req.start_pos && c_pos < full_len) {
                     SEPPIA_CHECK(vision_ != nullptr,
                                  "qwen4::prefill: prompt contains images but vision is disabled");
-                    encoded_imgs.push_back(EncodedImage{
-                        c_pos,
-                        c_pos + n_im,
-                        vision_->encode(im.rgb->data(), im.height_px, im.width_px),
-                    });
+                    if (im.video_pad_id > 0) {
+                        if (temporal_ids.empty()) temporal_ids.assign(req.tokens.begin(), req.tokens.end());
+                        const int lo = std::max(0, c_pos - req.start_pos);
+                        const int hi = std::min(total, c_pos + n_im - req.start_pos);
+                        std::fill(temporal_ids.begin() + lo, temporal_ids.begin() + hi, im.video_pad_id);
+                    }
+                    encoded_imgs.push_back(EncodedImage{c_pos, c_pos + n_im, &im, {}});
                 }
                 c_pos += n_im;
                 p += std::max(nx, ny);
@@ -2521,9 +2527,11 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         state_->rope_pos_delta = 0;
     }
 
+    const std::span<const int32_t> input_ids = temporal_ids.empty()
+        ? req.tokens : std::span<const int32_t>(temporal_ids);
     std::vector<int32_t> all_sanitized;
-    if (has_images && draft::has_negative_tokens(req.tokens)) {
-        draft::sanitize_tokens(req.tokens, all_sanitized, img_pad_id);
+    if (has_images && draft::has_negative_tokens(input_ids)) {
+        draft::sanitize_tokens(input_ids, all_sanitized, img_pad_id);
     }
 
     int done = 0;
@@ -2536,19 +2544,31 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         const int pos0 = req.start_pos + done;
         ensure_kv_capacity(pos0 + n);
         const std::span<const int32_t> chunk_toks =
-            req.tokens.subspan(static_cast<std::size_t>(done), static_cast<std::size_t>(n));
+            input_ids.subspan(static_cast<std::size_t>(done), static_cast<std::size_t>(n));
         const std::span<const int32_t> safe_toks =
             all_sanitized.empty()
                 ? chunk_toks
                 : std::span<const int32_t>(all_sanitized.data() + done, static_cast<std::size_t>(n));
 
+        // Encode just the pairs that overlap this prefill chunk. Long clips
+        // never require all projected embeddings to be live on the GPU.
+        for (auto& ei : encoded_imgs) {
+            if (ei.begin >= pos0 + n) break;
+            if (ei.end <= pos0) {
+                if (ei.emb.data()) ei.emb = cuda::DeviceBuffer{};
+            } else if (!ei.emb.data()) {
+                if (req.cancel.is_requested()) return PrefillResult{nullptr, done, true};
+                const auto& im = *ei.image;
+                ei.emb = vision_->encode(im.pixels().data(), im.height_px, im.width_px, im.video_pad_id > 0);
+            }
+        }
         const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
         auto stage_chunk_ple = [&] {
             stage_ple_from_history(chunk_toks);
             if (done + n < total) {
                 const int n_prev = std::max(0, weights_->ple_table.params().ngram_size - 1);
                 const int next_n = std::min(chunk_cap, total - (done + n));
-                const std::span<const int32_t> next_toks = req.tokens.subspan(
+                const std::span<const int32_t> next_toks = input_ids.subspan(
                     static_cast<std::size_t>(done + n), static_cast<std::size_t>(next_n));
                 const int next_prev = std::min(n_prev, n);
                 const std::span<const int32_t> next_prev_span(

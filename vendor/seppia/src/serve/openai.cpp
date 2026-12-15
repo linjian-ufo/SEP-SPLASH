@@ -180,9 +180,13 @@ std::vector<ImagePart> collect_images(const Json& messages) {
     return parts;
 }
 
+// A video is rendered as one slot by the existing GGUF chat template, then
+// expanded into Qwen4's <t.t seconds><vision_start>...<vision_end> groups.
+// One group = two sampled frames, one independent spatial attention grid.
 void expand_images(const std::vector<ImagePart>& parts, const ImageOptions& options,
-                   int32_t placeholder_id, std::vector<int32_t>& ids,
+                   const text::ChatFormat& fmt, std::vector<int32_t>& ids,
                    std::vector<PromptImage>& images) {
+    const int32_t placeholder_id = fmt.image_placeholder_id();
     const auto placeholders = std::count(ids.begin(), ids.end(), placeholder_id);
     if (placeholders != static_cast<std::ptrdiff_t>(parts.size())) {
         throw BadRequest(
@@ -193,7 +197,16 @@ void expand_images(const std::vector<ImagePart>& parts, const ImageOptions& opti
     std::vector<image::Image> decoded;
     decoded.reserve(parts.size());
     int64_t total_image_tokens = 0;
+    constexpr std::string_view prefix = "splash-pairs:";
+    std::size_t clips = 0;
     for (const ImagePart& part : parts) {
+        if (part.uri && part.uri->starts_with(prefix)) {
+            if (options.video.empty() || *part.uri != std::string(prefix) + std::to_string(clips++)) {
+                throw BadRequest("invalid internal video slot", "messages");
+            }
+            decoded.emplace_back();  // populated below from trusted frame descriptors
+            continue;
+        }
         try {
             if (part.uri) {
                 decoded.push_back(image::decode_data_uri(*part.uri, options.limits));
@@ -215,13 +228,69 @@ void expand_images(const std::vector<ImagePart>& parts, const ImageOptions& opti
 
     std::vector<int32_t> expanded;
     expanded.reserve(ids.size() + static_cast<std::size_t>(total_image_tokens));
-    std::size_t next = 0;
-    for (const int32_t id : ids) {
+    std::size_t next = 0, clip = 0, pair = 0;
+    int64_t video_tokens = 0;
+    const auto& tok = fmt.tokenizer();
+    const auto video_id = clips ? tok.token_id("<|video_pad|>").value_or(-1) : -1;
+    const auto start_id = clips ? tok.token_id("<|vision_start|>").value_or(-1) : -1;
+    const auto end_id = clips ? tok.token_id("<|vision_end|>").value_or(-1) : -1;
+    if (clips && (video_id <= 0 || start_id < 0 || end_id < 0 || options.limits.tile_px != 32)) {
+        throw BadRequest("Qwen4 video tokens or 32px vision tiles unavailable", "messages");
+    }
+    for (std::size_t pos = 0; pos < ids.size(); ++pos) {
+        const int32_t id = ids[pos];
         if (id != placeholder_id) {
             expanded.push_back(id);
             continue;
         }
         image::Image& img = decoded[next++];
+        if (img.rgb.empty()) {
+            if (expanded.empty() || expanded.back() != start_id ||
+                pos + 1 >= ids.size() || ids[pos + 1] != end_id) {
+                throw BadRequest("chat template did not delimit the Qwen4 video slot", "messages");
+            }
+            expanded.pop_back();
+            ++pos;
+            const auto first = pair;
+            while (pair < options.video.size() && options.video[pair].clip == clip) {
+                const auto& f = options.video[pair++];
+                if (!f.rgb || f.width < 32 || f.height < 32 || f.width > 4096 || f.height > 4096 ||
+                    f.width % 32 != 0 || f.height % 32 != 0 ||
+                    f.bytes != std::size_t(f.width) * f.height * 6 ||
+                    (pair > first + 1 && f.midpoint_ms < options.video[pair - 2].midpoint_ms)) {
+                    throw BadRequest("invalid video dimensions or time order", "messages");
+                }
+                const int n = image::tokens(f.height, f.width, 32);
+                video_tokens += n;
+                if (n > 4096 || video_tokens > 131072 || pair > 1024) {
+                    throw BadRequest("video exceeds the preprocessing safety limit", "messages");
+                }
+                // Match the reference processor's one-decimal, ties-to-even
+                // timestamp formatting. Always use a decimal point.
+                char seconds[32];
+                const auto r = std::to_chars(seconds, seconds + sizeof(seconds),
+                    f.midpoint_ms / 1000.0, std::chars_format::fixed, 1);
+                if (r.ec != std::errc{}) throw BadRequest("invalid video timestamp", "messages");
+                const auto stamp = tok.encode("<" + std::string(seconds, r.ptr) + " seconds>", false);
+                expanded.insert(expanded.end(), stamp.begin(), stamp.end());
+                expanded.push_back(start_id);
+                PromptImage frame;
+                frame.video_pad_id = video_id;
+                frame.token_pos = static_cast<int>(expanded.size());
+                frame.height_px = static_cast<int>(f.height);
+                frame.width_px = static_cast<int>(f.width);
+                // Hash both ordered frames, with a distinct cache domain from ordinary images.
+                const auto hash = image::hash_pixels(f.width, f.height, {f.rgb, f.bytes}) ^
+                                  uint64_t{0x5157454e34564944};
+                for (int k = 0; k < n; ++k) expanded.push_back(image::token_id(hash, k));
+                frame.pair_rgb = {f.rgb, f.bytes};
+                images.push_back(std::move(frame));
+                expanded.push_back(end_id);
+            }
+            if (first == pair) throw BadRequest("empty video slot", "messages");
+            ++clip;
+            continue;
+        }
         PromptImage entry;
         entry.token_pos = static_cast<int>(expanded.size());
         entry.height_px = img.height_px;
@@ -231,6 +300,8 @@ void expand_images(const std::vector<ImagePart>& parts, const ImageOptions& opti
         entry.rgb = std::make_shared<const std::vector<uint8_t>>(std::move(img.rgb));
         images.push_back(std::move(entry));
     }
+    if (pair != options.video.size() || clip != clips)
+        throw BadRequest("unused video frames", "messages");
     ids = std::move(expanded);
 }
 
@@ -519,6 +590,10 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
                          "messages");
     }
 
+    if (!image_options.video.empty() &&
+        (image_parts.empty() || image_parts.size() > static_cast<size_t>(image_options.max_images))) {
+        throw BadRequest("use at most 16 attachments with video", "messages");
+    }
     Json trimmed_messages;
     const Json* render_messages = &msg_ref;
     if (image_options.max_images > 0 && static_cast<int64_t>(image_parts.size()) > image_options.max_images) {
@@ -530,8 +605,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
     text::RenderedPrompt rendered = fmt.render(*render_messages, tools_ref, chat_opts);
     ChatRequest req;
     if (!image_parts.empty()) {
-        const int32_t placeholder_id = fmt.image_placeholder_id();
-        expand_images(image_parts, image_options, placeholder_id, rendered.ids, req.images);
+        expand_images(image_parts, image_options, fmt, rendered.ids, req.images);
     }
 
     const int64_t room = static_cast<int64_t>(max_model_len) - static_cast<int64_t>(rendered.ids.size());

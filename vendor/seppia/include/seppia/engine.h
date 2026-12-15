@@ -73,7 +73,16 @@ struct PromptImage {
     int token_pos = 0;
     int height_px = 0;
     int width_px = 0;
+    // RGB24, packed frame-major. A positive video_pad_id selects a temporal pair.
     std::shared_ptr<const std::vector<uint8_t>> rgb;
+    int32_t video_pad_id = 0;
+    // Pairs borrow the Rust job's contiguous storage through synchronous
+    // parse/generate only. Session and prefix caches retain IDs, never pixels.
+    std::span<const uint8_t> pair_rgb{};
+    std::span<const uint8_t> pixels() const {
+        if (video_pad_id) return pair_rgb;
+        return rgb ? std::span<const uint8_t>(*rgb) : std::span<const uint8_t>{};
+    }
 };
 
 struct Prompt {

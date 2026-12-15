@@ -60,3 +60,22 @@ models.json
 *.disasm
 *.dump
 *.asm
+
+# Keep local video tools, clips and audio private
+/media-tools/
+*.m4v
+*.mov
+*.mkv
+*.webm
+*.avi
+*.m2ts
+*.mpeg
+*.mpg
+*.flv
+*.ogv
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.srt
+*.vtt

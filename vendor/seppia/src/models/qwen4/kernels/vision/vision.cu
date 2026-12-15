@@ -81,13 +81,15 @@ __device__ __forceinline__ float sample_bilinear(const uint8_t* rgb, int height_
     return fmaf(bot - top, wy, top);
 }
 
+template<int Planes>
 __global__ void __launch_bounds__(k_vec_threads)
 patchify_kernel(const uint8_t* __restrict__ rgb, int height_px, int width_px, int rows, int cols,
                 int patches, uint16_t* __restrict__ out) {
     const int p = static_cast<int>(blockIdx.x);
-    uint16_t* dst = out + static_cast<std::size_t>(p) * k_patch_dim;
+    constexpr int stride = Planes * k_patch_dim;
+    uint16_t* dst = out + static_cast<std::size_t>(p) * stride;
     if (p >= patches) {
-        for (int e = static_cast<int>(threadIdx.x); e < k_patch_dim; e += k_vec_threads) dst[e] = 0;
+        for (int e = static_cast<int>(threadIdx.x); e < stride; e += k_vec_threads) dst[e] = 0;
         return;
     }
     int row = 0;
@@ -97,13 +99,14 @@ patchify_kernel(const uint8_t* __restrict__ rgb, int height_px, int width_px, in
     const int x0 = col * k_patch_px;
     const int dst_h = rows * k_tile_px;
     const int dst_w = cols * k_tile_px;
-    for (int e = static_cast<int>(threadIdx.x); e < k_patch_dim; e += k_vec_threads) {
-        const int c = e >> 8;
+    for (int e = static_cast<int>(threadIdx.x); e < stride; e += k_vec_threads) {
+        const int c = (e % k_patch_dim) >> 8;
+        const auto* frame = rgb + static_cast<std::size_t>(e / k_patch_dim) * height_px * width_px * 3;
         const int rem = e & 255;
         const int py = rem >> 4;
         const int px = rem & 15;
         const float v =
-            sample_bilinear(rgb, height_px, width_px, dst_h, dst_w, y0 + py, x0 + px, c);
+            sample_bilinear(frame, height_px, width_px, dst_h, dst_w, y0 + py, x0 + px, c);
         dst[e] = f32_to_bf16_bits(__fdiv_rn(__fsub_rn(v, 127.5f), 127.5f));
     }
 }
@@ -527,13 +530,18 @@ void gemm_n_chunked(const uint16_t* x_bf16, const uint8_t* x_fp8, const void* w,
 }  // namespace
 
 void patchify(const uint8_t* rgb, int height_px, int width_px, int rows, int cols,
-              uint16_t* out_bf16, int out_rows, Stream stream) {
+              uint16_t* out_bf16, int out_rows, Stream stream, bool temporal) {
     SEPPIA_CHECK(height_px > 0 && width_px > 0 && rows > 0 && cols > 0 &&
                      out_rows >= 4 * rows * cols,
                  "qwen4::vk::patchify: invalid dimensions");
     SEPPIA_CHECK(rgb != nullptr && out_bf16 != nullptr, "qwen4::vk::patchify: null pointer");
-    patchify_kernel<<<static_cast<unsigned>(out_rows), k_vec_threads, 0, stream>>>(
-        rgb, height_px, width_px, rows, cols, 4 * rows * cols, out_bf16);
+    if (temporal) {
+        patchify_kernel<2><<<static_cast<unsigned>(out_rows), k_vec_threads, 0, stream>>>(
+            rgb, height_px, width_px, rows, cols, 4 * rows * cols, out_bf16);
+    } else {
+        patchify_kernel<1><<<static_cast<unsigned>(out_rows), k_vec_threads, 0, stream>>>(
+            rgb, height_px, width_px, rows, cols, 4 * rows * cols, out_bf16);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

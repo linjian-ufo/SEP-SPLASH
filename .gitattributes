@@ -3,3 +3,4 @@
 *.sass linguist-language=Assembly
 vendor/** linguist-vendored
 assets/chat-assets/*.min.* linguist-vendored
+*.png -text -diff

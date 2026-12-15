@@ -129,7 +129,7 @@ static_assert(std::is_trivially_copyable_v<MergeWeights>);
 static_assert(std::is_trivially_copyable_v<MergeScratch>);
 
 void patchify(const uint8_t* rgb, int height_px, int width_px, int rows, int cols,
-              uint16_t* out_bf16, int out_rows, Stream stream);
+              uint16_t* out_bf16, int out_rows, Stream stream, bool temporal = false);
 
 void embed_assemble(const float* patches_f32, const float* patch_bias_f32,
                     const float* pos_table_f32, int rows, int cols, float* h_f32, int out_rows,

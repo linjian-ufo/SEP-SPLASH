@@ -90,3 +90,69 @@ textarea { font-size:16px;line-height:1.6;max-height:min(220px,27vh);padding:3px
 }
 @media(prefers-reduced-motion:reduce){ .meter i { transition:none } }
 
+
+/* Local video attachments */
+#video-options { display:flex; flex-wrap:wrap; align-items:center; gap:7px 13px; margin:1px 0 9px; font-size:12px; color:var(--muted) }
+#video-options label { display:inline-flex; align-items:center; white-space:nowrap; gap:5px; cursor:pointer }
+#video-options select, #video-fps { color:var(--text); font:inherit; font-size:13px; background:var(--side); border:1px solid var(--border); border-radius:8px; padding:4px 6px; min-height:28px }
+#video-fps { width:64px; font-variant-numeric:tabular-nums }
+#video-options input[type=checkbox] { accent-color:var(--accent); margin:0 }
+#video-options label:has(input:disabled), #video-options select:disabled { opacity:.55 }
+#video-options input:focus-visible { outline:2px solid var(--accent) }
+#video-notice { position:fixed; inset:15% auto auto 50%; transform:translateX(-50%); background:var(--composer); border:1px solid var(--border); padding:12px 18px; border-radius:15px; z-index:24; box-shadow:var(--shadow); width:max-content; max-width:90vw; font-size:14px }
+#video-drop { display:grid; place-items:center; position:fixed; inset:20px; z-index:25; color:var(--accent); pointer-events:none; background:color-mix(in srgb,var(--composer) 92%,transparent); border:2px dashed var(--accent); border-radius:24px; font-size:20px }
+.video-report { font-size:12px; line-height:1.65; color:var(--muted); margin-bottom:10px; white-space:pre-line; font-variant-numeric:tabular-nums }
+.has-video #attachments { padding:6px 6px 8px; gap:14px }
+.attachment.video { width:min(302px,94%);height:auto }
+.clip { display:flex; flex-direction:column; gap:0; max-width:100%; overflow:hidden; background:var(--side); border:1px solid var(--border); border-radius:13px; text-align:left; line-height:1.45 }
+.clip video { display:block; width:100%; max-height:min(34vh,300px); object-fit:contain; background:#101517 }
+.attachment .clip video { height:clamp(88px,16vh,142px) }
+.clip-caption { display:flex; flex-direction:column; padding:6px 10px 7px; font-size:12px; color:var(--muted) }
+.clip-caption strong { color:var(--text);font-size:13px; font-weight:550; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.user-attachments .clip { width:min(440px,100%) }
+.has-video #chat { padding-bottom:max(410px,45vh) }
+.has-video.empty form { top:50%; transform:translate(-50%,-34%) }
+.has-video.empty #empty { bottom:calc(50% + 144px) }
+.has-video.empty #empty img { display:none }
+.has-video form { max-height:calc(100dvh - 118px); overflow-y:auto }
+.has-video #scroll-bottom { display:none }
+@media(max-height:720px), (max-width:720px){
+  .has-video.empty #empty { display:none }
+  body.has-video.empty form { top:auto;bottom:10px;transform:translateX(-50%) }
+  .has-video .attachment .clip video { height:min(22vh,125px) }
+  #video-options { gap:7px 9px }
+}
+
+.clip-window { padding:0 10px 7px; font-size:12px; color:var(--muted) }
+.clip-window summary { cursor:pointer; color:var(--accent) }
+.clip-window input { font:inherit; font-variant-numeric:tabular-nums; width:74px; border:1px solid var(--border); color:var(--text); background:var(--composer); border-radius:6px; padding:3px 5px; margin-top:5px }
+
+/* Local playback and timestamped descriptions. */
+.live-button { align-self:flex-start; border:1px solid var(--border); background:var(--composer); color:var(--accent); border-radius:8px; margin:0 10px 9px; padding:5px 10px; font-size:13px; font-weight:550 }
+.live-button:hover:not(:disabled), .live-dialog button:hover { background:var(--hover) }
+.live-button:disabled { color:var(--muted); cursor:wait }
+.live-dialog { width:min(1120px,96vw); max-height:94dvh; overflow:auto; color:var(--text); background:var(--composer); border:1px solid var(--border); padding:18px; border-radius:20px; box-shadow:0 22px 80px #0003 }
+.live-dialog::backdrop { background:#0a1224a6 }
+.live-dialog header { display:flex; align-items:center; justify-content:space-between; gap:15px; margin-bottom:16px; font-size:17px }
+.live-dialog button { color:var(--text); font:inherit; font-size:14px; background:var(--side); border:1px solid var(--border); padding:6px 12px; border-radius:9px }
+.live-layout { display:grid; grid-template-columns:minmax(0,2.05fr) minmax(260px,1fr); gap:20px }
+.live-layout video { display:block; width:100%; border-radius:12px; max-height:60vh; object-fit:contain; background:#090d10; min-height:160px }
+.live-settings { font-size:13px; line-height:1.7; color:var(--muted); margin:12px 0 0 }
+.live-layout section { min-width:0; min-height:0; display:grid; grid-template-rows:auto 1fr }
+.live-status { margin:0; padding:0 0 9px; color:var(--accent); font-weight:550; font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.live-layout ol { margin:0; padding:0 8px 0 0; list-style:none; overflow:auto; height:0; min-height:100%; overscroll-behavior:contain; line-height:1.6; scrollbar-width:thin }
+.live-layout li { border-top:1px solid var(--border); padding:9px 0; font-size:14px; overflow-wrap:anywhere }
+.live-layout li span { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums }
+.live-layout li p { margin:3px 0 0; white-space:pre-line }
+@media(max-width:780px), (max-height:530px) {
+  .live-dialog { padding:12px; border-radius:14px }
+  .live-layout { display:flex; flex-direction:column; gap:10px }
+  .live-layout video { max-height:36dvh; min-height:60px }
+  .live-layout ol { height:32dvh; min-height:0 }
+  .live-settings { margin:6px 0 0; font-size:12px }
+}
+
+.asr-toggle, .live-dialog button.asr-toggle { color:var(--accent); padding:3px 0; margin:1px 0; font-size:12px; border:0; border-radius:0; background:transparent; display:block; line-height:1.5 }
+.asr-toggle:hover, .live-dialog button.asr-toggle:hover { text-decoration:underline; background:transparent }
+.asr-text { background:var(--side); padding:8px 10px; color:var(--muted); font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; max-height:13em; overflow:auto; margin:4px 0 7px; border-left:2px solid var(--accent) }
+.live-layout ol { overflow-anchor:none }

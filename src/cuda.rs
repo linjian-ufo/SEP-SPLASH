@@ -17,7 +17,29 @@ type Bind = unsafe extern "C" fn(Ptr, Observer, *const Fit);
 type Ptr = *mut c_void;
 type Callback = unsafe extern "C" fn(Ptr, i32, *const u8, usize) -> i32;
 type Open = unsafe extern "C" fn(*const u8, usize, Callback, Ptr) -> Ptr;
-type Run = unsafe extern "C" fn(Ptr, *const c_char, *const u8, usize, Ptr, Callback, Ptr);
+// Mirrors seppia::serve::VideoPair. Pointers borrow the scheduler's
+// immutable RGB buffers only for the duration of one synchronous FFI call.
+#[repr(C)]
+struct VideoPair {
+    rgb: *const u8,
+    bytes: usize,
+    width: u32,
+    height: u32,
+    clip: u32,
+    midpoint_ms: u32,
+}
+const _: () = assert!(std::mem::size_of::<VideoPair>() == 32);
+type Run = unsafe extern "C" fn(
+    Ptr,
+    *const c_char,
+    *const u8,
+    usize,
+    Ptr,
+    Callback,
+    Ptr,
+    *const VideoPair,
+    usize,
+);
 type Release = unsafe extern "C" fn(Ptr);
 pub struct LibraryApi {
     _lib: Library,
@@ -41,7 +63,10 @@ impl LibraryApi {
                 )
             })?;
             let abi = lib.get::<unsafe extern "C" fn() -> i32>(b"splash_abi\0")?;
-            ensure!(abi() == 4, "The CUDA engine and application use different ABI versions");
+            ensure!(
+                abi() == 5,
+                "The CUDA engine and application use different ABI versions"
+            );
             Ok(Arc::new(Self {
                 bind: *lib.get(b"splash_bind\0")?,
                 open: *lib.get(b"splash_open\0")?,
@@ -55,7 +80,8 @@ impl LibraryApi {
         }
     }
     pub fn flag(self: &Arc<Self>) -> Result<Arc<Flag>> {
-        let ptr = NonNull::new(unsafe { (self.new_flag)() }).context("Could not allocate the cancellation flag")?;
+        let ptr = NonNull::new(unsafe { (self.new_flag)() })
+            .context("Could not allocate the cancellation flag")?;
         Ok(Arc::new(Flag {
             ptr,
             lib: self.clone(),
@@ -141,9 +167,25 @@ impl Engine {
         mode: &str,
         body: &[u8],
         cancel: &Flag,
+        videos: &[Arc<crate::video::Clip>],
         mut sink: impl FnMut(i32, &[u8]) -> bool,
     ) {
         let mode = CString::new(mode).expect("static verb");
+        let mut pairs = Vec::new();
+        for (clip, v) in videos.iter().enumerate() {
+            let bytes = v.width * v.height * 6;
+            debug_assert_eq!(v.pixels.len(), bytes * v.stamps.len());
+            for (rgb, &midpoint_ms) in v.pixels.chunks_exact(bytes).zip(&v.stamps) {
+                pairs.push(VideoPair {
+                    rgb: rgb.as_ptr(),
+                    bytes,
+                    width: v.width as u32,
+                    height: v.height as u32,
+                    clip: clip as u32,
+                    midpoint_ms,
+                });
+            }
+        }
         let mut ctx = ContextFn(&mut sink);
         unsafe {
             (self.lib.run)(
@@ -154,13 +196,15 @@ impl Engine {
                 cancel.ptr.as_ptr(),
                 emit,
                 ctx.as_ptr(),
+                pairs.as_ptr(),
+                pairs.len(),
             )
         }
     }
     pub fn stats(&mut self) -> Result<Value> {
         let flag = self.lib.flag()?;
         let mut out = Vec::new();
-        self.call("stats", b"{}", &flag, |_, b| {
+        self.call("stats", b"{}", &flag, &[], |_, b| {
             out.extend_from_slice(b);
             true
         });

@@ -68,8 +68,15 @@ def stage(build_name):
     if not (DIST/'models.json').exists():copy(ROOT/'config/models.example.json',DIST/'models.json')
     elif digest(DIST/'models.json')!=digest(ROOT/'config/models.example.json'):
         print('Preserving custom dist/models.json')
+    # User-installed local media dependencies stay in dist/media-tools.
+    # Include their integrity hashes without packaging uploads or temp files.
     digests={p:digest(DIST/p) for p in items}
-    (DIST/'SHA256SUMS.txt').write_text(''.join(f'{v}  {f}\n' for f,v in digests.items()),encoding='ascii')
+    media=DIST/'media-tools'
+    if media.is_dir():
+        for p in sorted(media.rglob('*')):
+            if p.is_file() and p.suffix.lower() in {'.exe','.dll','.bin'}:
+                digests[p.relative_to(DIST).as_posix()]=digest(p)
+    (DIST/'SHA256SUMS.txt').write_text(''.join(f'{v}  {f}\n' for f,v in digests.items()),encoding='utf-8')
     print('Runtime staged at',DIST)
 if __name__=='__main__':
     ap=argparse.ArgumentParser()

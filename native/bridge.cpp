@@ -60,6 +60,7 @@ struct Runtime {
     ImageOptions vision;
     std::unique_ptr<Engine> engine;
     std::vector<int32_t> stops;
+    std::optional<std::string> parser_stop;
     Runtime(const Options& o, const std::string& name) : id(name),
         fmt(models::load_chat_format(o.model_path)),
         defaults(cli::sampling::load(o.model_path).values), grammar(fmt),
@@ -74,6 +75,10 @@ struct Runtime {
     }
     Json stats() const {
         auto j = stats_json(engine->live_stats(), {});
+        // A parser stop also short-circuits the generation callback. Only
+        // genuine disconnects/interruptions should read as "cancelled".
+        if (parser_stop && j["last_request"]["finish"] == "cancelled")
+            j["last_request"]["finish"] = *parser_stop;
         j["model"] = id;
         j["splash"] = {{"cuda",CUDART_VERSION},{"ple_mapped",splash_policy.mapped},
                        {"compact_rows",splash_policy.compact_rows},{"compact_passes",splash_policy.compact_passes},
@@ -100,7 +105,8 @@ struct Runtime {
             {"head_mib",a.head_mib},{"fold_exec",a.fold_executions}};
         return j;
     }
-    void execute(std::string_view mode, const Json& body, Api api, Output& out) {
+    void execute(std::string_view mode, const Json& body, Api api, Output& out,
+                 std::span<const VideoPair> video) {
         if (mode == "stats") { out.reply(stats()); return; }
         if (mode == "tokenize") {
             const std::string input = body.at(body.contains("content") ? "content" : "text").get<std::string>();
@@ -108,7 +114,7 @@ struct Runtime {
             out.reply({{"tokens", tokens},{"count",tokens.size()}}); return;
         }
         const int cap = engine->max_ctx_tokens();
-        const bool count = mode == "count" || mode == "messages_count";
+        const bool count = mode == "count" || mode == "messages_count" || mode == "responses_count";
         const bool raw = mode == "text";
         Json translated;
         if (api == Api::anthropic_messages) translated = anthropic_to_chat_body(body,!count);
@@ -117,13 +123,27 @@ struct Runtime {
             translated=body;
             translated["messages"]=Json::array({{{"role","user"},{"content"," "}}});
         }
-        auto req=parse_request(translated.is_null()?body:translated,fmt,cap,defaults,vision,
+        auto media = vision;
+        media.video = video;
+        auto req=parse_request(translated.is_null()?body:translated,fmt,cap,defaults,media,
                                {.structured_outputs=true,.check_room=!count && mode!="template" && !raw});
-        if (mode=="template") {
-            out.reply({{"prompt",fmt.decode(req.prompt_ids)},{"input_tokens",req.prompt_ids.size()}});
+        if (mode=="template" || count) {
+            Json detail={{"input_tokens",req.prompt_ids.size()}};
+            size_t visual=0;
+            for (const auto& im : req.images) {
+                const auto n=image::tokens(im.height_px,im.width_px,media.limits.tile_px);
+                if(im.video_pad_id) visual+=n;
+                if(mode=="template") std::fill_n(req.prompt_ids.begin()+im.token_pos,n,
+                    im.video_pad_id ? im.video_pad_id : fmt.image_placeholder_id());
+            }
+            if (!video.empty()) {
+                detail["video_groups"]=video.size();
+                detail["video_tokens"]=visual;
+            }
+            if(mode=="template") detail["prompt"]=fmt.decode(req.prompt_ids);
+            out.reply(detail);
             return;
         }
-        if (count) {out.reply({{"input_tokens",req.prompt_ids.size()}});return;}
         if (raw) {
             req.prompt_ids=fmt.tokenizer().encode(body.at("prompt").get<std::string>(),true);
             req.prefill_ids.clear();
@@ -167,10 +187,13 @@ struct Runtime {
             flush();
             return !out.abort->load(std::memory_order_relaxed) && !parser.finished();
         };
+        parser_stop.reset();
         const GenerateStats st=engine->generate(Prompt{req.prompt_ids,req.images,req.checkpoint_split},
             req.max_new_tokens,req.sampling,stops,on_tokens,CancelToken{out.abort});
         if (out.abort->load()) return;
+        const bool parser_completed = parser.finished();
         parser.finish(deltas); flush();
+        if (parser_completed) parser_stop = parser.finish_reason();
         if (writer) writer->finish(parser.finish_reason(),parser.stop_sequence(),parser.num_tokens(),
                                     st.reused_tokens,parser.reasoning_tokens(),st);
         else out.reply(protocol_completion_json(api,uid,created,id,parser.result(),input,
@@ -180,7 +203,7 @@ struct Runtime {
 }
 #define EXPORT extern "C" __declspec(dllexport)
 static_assert(sizeof(seppia::SplashFit)==64 && sizeof(seppia::SplashRound)==216);
-EXPORT int splash_abi() noexcept {return 4;}
+EXPORT int splash_abi() noexcept {return 5;}
 EXPORT void splash_bind(void* context, seppia::SplashObserve observe, const seppia::SplashFit* fit) noexcept {
     seppia::splash_budget = {observe, context, *fit};
 }
@@ -234,13 +257,15 @@ EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* arg) noe
     return nullptr;
 }
 EXPORT void splash_run(Runtime* rt, const char* mode_c, const char* raw, size_t len,
-                       Flag* flag, Send cb, void* arg) noexcept {
+                       Flag* flag, Send cb, void* arg, const seppia::serve::VideoPair* pairs,
+                       size_t pair_count) noexcept {
     Output out(arg,cb,flag);
     const std::string_view mode(mode_c);
     const Api api=(mode=="messages" || mode=="messages_count")?Api::anthropic_messages:
-                  mode=="responses"?Api::openai_responses:Api::chat_completions;
+                  (mode=="responses" || mode=="responses_count")?Api::openai_responses:Api::chat_completions;
     try {
-        rt->execute(mode,Json::parse(raw,raw+len),api,out);
+        if(pair_count>1024 || (pair_count && !pairs)) throw BadRequest("invalid video pair count","messages");
+        rt->execute(mode,Json::parse(raw,raw+len),api,out,{pairs,pair_count});
     } catch (const BadRequest& e) {out.error(api,e.status,e.what());}
       catch (const text::ChatError& e) {out.error(api,400,e.what());}
       catch (const text::GrammarError& e) {out.error(api,400,e.what());}

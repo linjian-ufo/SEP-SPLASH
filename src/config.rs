@@ -77,12 +77,18 @@ pub struct Serve {
     pub api_key_file: Option<PathBuf>,
     #[arg(long,help="GPU memory budget for weights and workspace, e.g. 44G",value_parser=budget)]
     pub max_memory: Option<u64>,
-    #[arg(long, help = "Stage per-layer embedding tables on the CPU for comparison")]
+    #[arg(
+        long,
+        help = "Stage per-layer embedding tables on the CPU for comparison"
+    )]
     pub host_ple: bool,
     #[arg(long, default_value = "auto", value_parser = ["auto","off","packed","up","down","dense","experts","prefill","decode","qsa"],
           help = "SM89 kernels for RTX 4090 D. Use auto for automatic selection, off for standard CUDA, or select a path to test")]
     pub machine: String,
-    #[arg(long, help = "Compute the full vocabulary and disable candidate screening during greedy tree verification")]
+    #[arg(
+        long,
+        help = "Compute the full vocabulary and disable candidate screening during greedy tree verification"
+    )]
     pub full_vocab: bool,
     #[arg(
         long,
@@ -95,9 +101,15 @@ pub struct Serve {
     pub linear: bool,
     #[arg(long)]
     pub gpu_embed: bool,
-    #[arg(long, help = "Use a fixed verification tree without online calibration")]
+    #[arg(
+        long,
+        help = "Use a fixed verification tree without online calibration"
+    )]
     pub no_calibration: bool,
-    #[arg(long, help = "Use the previous draft probabilities to size the verification tree")]
+    #[arg(
+        long,
+        help = "Use the previous draft probabilities to size the verification tree"
+    )]
     pub lagged_budget: bool,
     #[arg(
         long,
@@ -178,7 +190,10 @@ pub struct Model {
     pub vision: Option<PathBuf>,
 }
 pub fn home() -> Result<PathBuf> {
-    Ok(env::current_exe()?.parent().context("Executable directory unavailable")?.into())
+    Ok(env::current_exe()?
+        .parent()
+        .context("Executable directory unavailable")?
+        .into())
 }
 pub fn key_path() -> Result<PathBuf> {
     Ok(
@@ -187,8 +202,8 @@ pub fn key_path() -> Result<PathBuf> {
     )
 }
 pub fn secret(path: &Path) -> Result<String> {
-    let key =
-        fs::read_to_string(path).with_context(|| format!("Cannot read API key file {}", path.display()))?;
+    let key = fs::read_to_string(path)
+        .with_context(|| format!("Cannot read API key file {}", path.display()))?;
     let key = key.trim_start_matches('\u{feff}').trim();
     ensure!(
         !key.is_empty() && key.bytes().all(|c| (33..=126).contains(&c)),
@@ -256,7 +271,10 @@ impl Model {
     }
     pub fn verify(&self) -> Result<()> {
         if self.model.is_dir() {
-            ensure!(self.model.join("config.json").is_file(), "Missing model configuration");
+            ensure!(
+                self.model.join("config.json").is_file(),
+                "Missing model configuration"
+            );
         } else {
             check_gguf(&self.model)?;
             let name = self.model.file_name().unwrap_or_default().to_string_lossy();
@@ -294,10 +312,12 @@ impl Model {
         self.id == id || self.key == id
     }
     pub fn card(&self, ctx: u32) -> Value {
+        let video = self.vision.is_some() && crate::video::ready();
         json!({"id":self.id,"object":"model","owned_by":"splash-4090d","created":0,"max_model_len":ctx,
-            "context_length":ctx,"input_modalities":if self.vision.is_some(){vec!["text","image"]}else{vec!["text"]},
+            "context_length":ctx,"input_modalities":if video{vec!["text","image","video"]}else if self.vision.is_some(){vec!["text","image"]}else{vec!["text"]},
             "reasoning":{"thinks":true,"default":"high","efforts":["low","high","xhigh"]},
-            "limits":{"request_bytes":33554432,"images":16,"image_bytes":16777216,"image_source_pixels":67108864,"pdf_bytes":0,"pdf_pages":0}})
+            "video":{"enabled":video,"local_asr":video && crate::video::asr_ready(),"temporal_patch":2,"max_video_tokens":crate::video::MAX_TOKENS},
+            "limits":{"video_bytes":if video{crate::video::MAX_BYTES}else{0},"videos":if video{crate::video::MAX_FILES}else{0},"request_bytes":33554432,"images":16,"image_bytes":16777216,"image_source_pixels":67108864,"pdf_bytes":0,"pdf_pages":0}})
     }
     fn vocab_screen(&self, s: &Serve, free_mib: Option<u64>) -> bool {
         // Keep an additional margin for the 274 MiB auxiliary head.
@@ -434,7 +454,8 @@ mod tests {
     }
     #[test]
     fn inventory() {
-        let m: Vec<Model> = serde_json::from_str(include_str!("../config/models.example.json")).unwrap();
+        let m: Vec<Model> =
+            serde_json::from_str(include_str!("../config/models.example.json")).unwrap();
         assert_eq!(
             m.iter().map(|m| m.key.as_str()).collect::<String>(),
             "126789"
