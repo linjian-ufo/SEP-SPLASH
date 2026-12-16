@@ -316,7 +316,9 @@ impl Model {
         json!({"id":self.id,"object":"model","owned_by":"splash-4090d","created":0,"max_model_len":ctx,
             "context_length":ctx,"input_modalities":if video{vec!["text","image","video"]}else if self.vision.is_some(){vec!["text","image"]}else{vec!["text"]},
             "reasoning":{"thinks":true,"default":"high","efforts":["low","high","xhigh"]},
-            "video":{"enabled":video,"local_asr":video && crate::video::asr_ready(),"temporal_patch":2,"max_video_tokens":crate::video::MAX_TOKENS},
+            "video":{"enabled":video,"local_asr":video && crate::video::asr_ready(),"temporal_patch":2,"max_video_tokens":crate::video::MAX_TOKENS,
+                "live":video,"continuous":video,"max_windows":crate::video::MAX_WINDOWS,
+                "max_window_seconds":crate::video::WINDOW_LIMIT,"window_tokens":crate::video::WINDOW_TOKENS},
             "limits":{"video_bytes":if video{crate::video::MAX_BYTES}else{0},"videos":if video{crate::video::MAX_FILES}else{0},"request_bytes":33554432,"images":16,"image_bytes":16777216,"image_source_pixels":67108864,"pdf_bytes":0,"pdf_pages":0}})
     }
     fn vocab_screen(&self, s: &Serve, free_mib: Option<u64>) -> bool {

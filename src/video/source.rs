@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{Read, Write},
     net::IpAddr,
     sync::{Arc, Mutex},
@@ -51,7 +51,7 @@ impl Cancel {
 
 // The connector receives the actual checked socket addresses, never a second
 // resolution of a previously checked host. Do not use redirects or OS proxies.
-fn public(ip: IpAddr) -> bool {
+pub(super) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -149,7 +149,67 @@ fn remote(uri: &str, file: &mut NamedTempFile, stop: &Cancel) -> Result<()> {
     Ok(())
 }
 
-#[derive(PartialEq)]
+// Small, weighted LRU. Ten slots cover the active eight-window context,
+// the next window, and one in flight without weakening the byte limit.
+pub(super) struct Recent<K, V> {
+    entries: VecDeque<(K, V, usize)>,
+    limit: usize,
+    used: usize,
+}
+impl<K: PartialEq, V: Clone> Recent<K, V> {
+    fn new(limit: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            limit,
+            used: 0,
+        }
+    }
+    fn take(&mut self, key: &K) -> Option<(K, V, usize)> {
+        let pos = self.entries.iter().position(|(k, _, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        self.used -= entry.2;
+        Some(entry)
+    }
+    pub fn get(&mut self, key: &K) -> Option<V> {
+        let e = self.take(key)?;
+        let value = e.1.clone();
+        self.used += e.2;
+        self.entries.push_back(e);
+        Some(value)
+    }
+    pub fn put(&mut self, key: K, value: V, size: usize) {
+        if size > self.limit {
+            return;
+        }
+        self.take(&key);
+        while self.used > self.limit - size || self.entries.len() >= super::MAX_WINDOWS + 2 {
+            self.used -= self.entries.pop_front().unwrap().2;
+        }
+        self.used += size;
+        self.entries.push_back((key, value, size));
+    }
+}
+
+#[test]
+fn bounded_recent() {
+    let mut cache = Recent::new(6);
+    cache.put(1, 11, 2);
+    cache.put(2, 22, 3);
+    assert_eq!(cache.get(&1), Some(11));
+    cache.put(3, 33, 4);
+    assert_eq!(cache.get(&2), None);
+    cache.put(3, 30, 3);
+    cache.put(4, 44, 7);
+    assert_eq!(cache.used, 5);
+    assert_eq!(cache.get(&3), Some(30));
+    for i in 5..50 {
+        cache.put(i, i, 0);
+    }
+    assert_eq!(cache.entries.len(), super::MAX_WINDOWS + 2);
+    assert_eq!(cache.used, 0);
+}
+
+#[derive(Clone, PartialEq)]
 struct SpeechKey {
     language: String,
     fast: bool,
@@ -161,10 +221,11 @@ pub struct Source {
     pub path: TempPath,
     pub info: Info,
     pub bytes: u64,
-    // Only keep one sample plan and transcript per upload. A deleted handle
-    // releases all cached data when the last in-flight job drops its Arc.
-    pub decoded: Mutex<Option<(String, Arc<Clip>)>>,
-    speech: Mutex<Option<(SpeechKey, String)>>,
+    // These bounded caches belong to this handle only. Preparing a future
+    // window never publishes it through GET /transcript.
+    pub(super) decoded: Mutex<Recent<String, Arc<Clip>>>,
+    speech: Mutex<Recent<SpeechKey, String>>,
+    announced: Mutex<Option<(SpeechKey, String)>>,
 }
 impl Source {
     fn inspect(path: TempPath, stop: &Cancel) -> Result<Arc<Self>> {
@@ -178,9 +239,19 @@ impl Source {
             path,
             info,
             bytes,
-            decoded: Mutex::default(),
-            speech: Mutex::default(),
+            decoded: Mutex::new(Recent::new(96 << 20)),
+            speech: Mutex::new(Recent::new(1 << 20)),
+            announced: Mutex::default(),
         }))
+    }
+    pub(super) fn announce(&self, info: &Info, opts: &super::Options, text: &str) {
+        let key = SpeechKey {
+            language: opts.language.clone(),
+            fast: opts.fast,
+            start: info.offset,
+            seconds: info.seconds,
+        };
+        *self.announced.lock().unwrap() = Some((key, text.to_owned()));
     }
     pub fn transcript(
         &self,
@@ -195,13 +266,15 @@ impl Source {
             start: info.offset,
             seconds: info.seconds,
         };
-        if let Some((cached, text)) = &*self.speech.lock().unwrap()
-            && cached == &key
-        {
-            return Ok((text.clone(), true));
+        if let Some(text) = self.speech.lock().unwrap().get(&key) {
+            return Ok((text, true));
         }
         let text = tools::transcribe(&self.path, info, lang, fast, stop)?;
-        *self.speech.lock().unwrap() = Some((key, text.clone()));
+        stop.check()?;
+        self.speech
+            .lock()
+            .unwrap()
+            .put(key, text.clone(), text.len());
         Ok((text, false))
     }
 }
@@ -255,7 +328,7 @@ impl Store {
     // do not copy speech into global metrics, response headers or logs.
     pub fn last_transcript(&self, id: &str) -> Option<Value> {
         let source = self.get(id).ok()?;
-        let guard = source.speech.lock().ok()?;
+        let guard = source.announced.lock().ok()?;
         let (key, text) = guard.as_ref()?;
         Some(json!({
             "language":key.language,

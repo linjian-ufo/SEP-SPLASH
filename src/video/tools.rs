@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Read},
-    os::windows::process::CommandExt,
+    os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
     thread,
@@ -119,7 +119,20 @@ fn pipe<T: Send>(
                 Ok(Some(_)) => {
                     break Err(anyhow!("A local media tool could not process this stream"));
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(25)),
+                Ok(None) => {
+                    // Wake immediately when the child finishes, including short
+                    // FFmpeg calls. Keep the same bounded cancellation poll.
+                    // SAFETY: child owns a valid process handle for this entire wait.
+                    let status = unsafe {
+                        windows_sys::Win32::System::Threading::WaitForSingleObject(
+                            child.as_raw_handle(),
+                            25,
+                        )
+                    };
+                    if status == windows_sys::Win32::Foundation::WAIT_FAILED {
+                        break Err(io::Error::last_os_error().into());
+                    }
+                }
                 Err(e) => break Err(e.into()),
             }
         };
@@ -300,6 +313,19 @@ fn frames(
             let mut pixels = Vec::with_capacity(p.groups() * bytes * 2);
             let mut times = Vec::with_capacity(p.samples + 1);
             let mut cuts = 0;
+            let align = opts.continuous && opts.adaptive && opts.scene;
+            let mut ids = Vec::with_capacity(p.samples);
+            let mut shot = 0usize;
+            // Keep at most one extra real candidate per shot. When a cut
+            // isolates a sample we can often avoid duplicating its RGB plane.
+            let mut tails = Vec::new();
+            // Check *all* candidates, including intermediate frames the regular
+            // sampler might skip. Only compact a completely still short window.
+            let mut still = opts.adaptive
+                && opts.scene
+                && p.groups() > 1
+                && info.seconds <= super::WINDOW_LIMIT + 1e-6;
+            let mut anchor: Option<Vec<u8>> = None;
             let mut prev = None;
             // A pair's candidate window is at most eight frames, regardless of
             // the video duration. No frame queue grows with the source fps.
@@ -320,6 +346,13 @@ fn frames(
                     reader
                         .read_exact(&mut buf[1..])
                         .context("Incomplete media stream")?;
+                    if still {
+                        if let Some(first) = &anchor {
+                            still = plan::near_identical(first, buf);
+                        } else {
+                            anchor = Some(buf.to_vec());
+                        }
+                    }
                     if opts.scene {
                         let sig = plan::signature(buf, p.width, p.height);
                         *score = prev.as_ref().map_or(0., |a| plan::change(a, &sig));
@@ -332,11 +365,37 @@ fn frames(
                     .into_iter()
                     .flatten()
                 {
+                    if align {
+                        ids.push(
+                            shot + scores[..=idx]
+                                .iter()
+                                .filter(|&&v| v > opts.threshold)
+                                .count(),
+                        );
+                    }
                     if scores[idx] > opts.threshold {
                         cuts += 1
                     }
                     pixels.extend_from_slice(&window[idx * bytes..(idx + 1) * bytes]);
                     times.push(info.offset + (group * p.oversample * 2 + idx) as f64 / rate);
+                }
+                if align {
+                    let mut remember = |id, end: usize| {
+                        if end > 0 && tails.len() < p.pair_limit {
+                            let t =
+                                info.offset + (group * p.oversample * 2 + end - 1) as f64 / rate;
+                            tails.push((id, t, window[(end - 1) * bytes..end * bytes].to_vec()));
+                        }
+                    };
+                    for (j, &score) in scores[..filled].iter().enumerate() {
+                        if score > opts.threshold {
+                            remember(shot, j);
+                            shot += 1;
+                        }
+                    }
+                    if shot > 0 && (group + 1 == p.groups() || filled < count) {
+                        remember(shot, filled);
+                    }
                 }
                 if filled < count {
                     break;
@@ -348,11 +407,48 @@ fn frames(
                 times.len() + 1 >= p.samples || times.len() * 100 >= p.samples * 95,
                 "Decoded frames do not match the reported duration. The video may be damaged."
             );
-            let sampled = times.len();
-            if sampled % 2 == 1 {
+            let original_samples = times.len();
+            if still && original_samples > 2 {
+                let tail = pixels.len() - bytes;
+                pixels.copy_within(tail.., bytes);
+                pixels.truncate(2 * bytes);
+                let end = times[original_samples - 1];
+                times.truncate(2);
+                times[1] = end;
+                pixels.shrink_to_fit();
+            }
+            let mut sampled = times.len();
+            let mut realigned = 0usize;
+            if !still && let Some(pairs) = plan::align_shots(&ids, p.pair_limit) {
+                let mut aligned = Vec::with_capacity(pairs.len() * bytes * 2);
+                let mut stamps = Vec::with_capacity(pairs.len() * 2);
+                sampled = 0;
+                realigned = ids.chunks_exact(2).filter(|g| g[0] != g[1]).count();
+                for pair in pairs {
+                    sampled += 1 + usize::from(pair[0] != pair[1]);
+                    let [a, b] = pair;
+                    aligned.extend_from_slice(&pixels[a * bytes..(a + 1) * bytes]);
+                    stamps.push(times[a]);
+                    if a == b
+                        && let Some((_, time, plane)) = tails
+                            .iter()
+                            .find(|(id, t, _)| *id == ids[a] && *t > times[a] + 1e-6)
+                    {
+                        aligned.extend_from_slice(plane);
+                        stamps.push(*time);
+                        sampled += 1;
+                    } else {
+                        aligned.extend_from_slice(&pixels[b * bytes..(b + 1) * bytes]);
+                        stamps.push(times[b]);
+                    }
+                }
+                times = stamps;
+                pixels = aligned;
+            } else if sampled % 2 == 1 {
                 pixels.extend_from_within(pixels.len() - bytes..);
                 times.push(*times.last().unwrap());
             }
+            let groups = times.len() / 2;
             let stamps = times
                 .chunks_exact(2)
                 .map(|t| ((t[0] + t[1]) * 500.).round() as u32)
@@ -364,8 +460,9 @@ fn frames(
                 stamps,
                 report: json!({
                     "duration":info.seconds,"start_seconds":info.offset,"codec":info.codec,"decoder":match path {Decode::CudaScale=>"nvdec+scale_cuda",Decode::CudaHost=>"nvdec",Decode::Cpu=>"cpu"},
-                    "width":p.width,"height":p.height,"fps":p.fps,"scan_fps":rate,"sampled_frames":sampled,"paired_sampling":p.use_bursts(opts),
-                    "temporal_pairs":sampled.div_ceil(2),"scene_changes":cuts,"video_tokens":sampled.div_ceil(2)*bytes/3072,
+                    "width":p.width,"height":p.height,"fps":p.fps,"adaptive_dropped":original_samples.saturating_sub(sampled),"adaptive_added":sampled.saturating_sub(original_samples),"scan_fps":rate,"sampled_frames":sampled,"paired_sampling":p.use_bursts(opts),
+                    "temporal_pairs":groups,"scene_changes":if align {shot} else {cuts},"video_tokens":groups*bytes/3072,
+                    "cut_pairs":realigned,
                     "target_tokens":p.tokens(),"has_audio":info.audio,
                 }),
             })

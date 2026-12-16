@@ -264,6 +264,7 @@
       </select></label>
       <label>Rate<input type="number" id="video-fps" min="0.01" max="60" step="any" value="2" aria-label="Sampled frames per second" required>fps</label>
       <label title="Prioritize frames at scene changes"><input type="checkbox" id="video-scene" checked>Scene detection</label>
+      <label title="Prepare segments during playback and remember recent scenes. Seeking resets memory. Turn off to analyze segments independently."><input type="checkbox" id="video-continuous" checked>Continuous commentary (beta)</label>
       <label id="speech-label"><input type="checkbox" id="video-speech" checked>Local transcription</label>
       <select id="video-language" aria-label="Spoken language">
         <option value="zh">Chinese</option><option value="auto" selected>Auto-detect</option><option value="en">English</option>
@@ -288,11 +289,15 @@
       </select>
       <svg class="effort-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
     </label>
+    <button id="open-live" hidden type="button" title="Connect a live stream for commentary" aria-label="Live stream commentary">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M7.7 7.6a6 6 0 0 0 0 8.8m8.6-8.8a6 6 0 0 1 0 8.8M4.9 4.7a10 10 0 0 0 0 14.6M19.1 4.7a10 10 0 0 1 0 14.6"/></svg><span>Live</span>
+    </button>
     <button id="send" aria-label="Send">&#8593;</button>
   </div>
 </form>
 
 <script src="chat-assets/video.js"></script>
+<script src="chat-assets/live.js"></script>
 <script src="chat-assets/markdown-it-15.0.2.min.js"></script>
 <script src="chat-assets/highlight-11.12.0.min.js"></script>
 <script src="chat-assets/markdown-links.js"></script>

@@ -1,6 +1,7 @@
 //! Video transport, temporal planning, optional local ASR, and bounded queues.
 //! Only references to media buffers cross the ABI. No media is serialized
 //! into the CUDA engine's JSON request, logs, or diagnostic headers.
+pub mod live;
 mod plan;
 mod source;
 mod tools;
@@ -22,6 +23,12 @@ pub use tools::{asr_ready, ready};
 
 pub const MAX_BYTES: u64 = 1 << 30;
 pub const MAX_FILES: usize = 4;
+pub const MAX_WINDOWS: usize = 8;
+pub const WINDOW_LIMIT: f64 = 4.0;
+// Eight windows plus one concurrent pre-read fit within 96 MiB of
+// RGB storage. Each merged token requires 32 x 32 x 2 x 3 bytes.
+pub const WINDOW_TOKENS: usize = 1792;
+const _: () = assert!((MAX_WINDOWS + 1) * WINDOW_TOKENS * 32 * 32 * 2 * 3 <= 96 << 20);
 
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct Info {
@@ -56,6 +63,8 @@ struct Options {
     max_frames: usize,
     max_tiles: usize,
     scene: bool,
+    adaptive: bool,
+    continuous: bool,
     threshold: f64,
     decoder: String,
     transcribe: bool,
@@ -72,6 +81,8 @@ impl Default for Options {
             max_frames: 1024,
             max_tiles: 768,
             scene: true,
+            adaptive: false,
+            continuous: false,
             threshold: 0.18,
             decoder: "auto".into(),
             transcribe: false,
@@ -148,6 +159,9 @@ impl Options {
         if let Some(x) = v.get("scene_detection").or_else(|| v.get("scene")) {
             self.scene = x.as_bool().context("scene_detection must be a boolean")?;
         }
+        if let Some(x) = v.get("adaptive_fps") {
+            self.adaptive = x.as_bool().context("adaptive_fps must be a boolean")?;
+        }
         if let Some(n) = v.get("scene_threshold") {
             self.threshold = n
                 .as_f64()
@@ -197,11 +211,40 @@ struct Input {
     url: String,
     options: Options,
 }
+fn window_options(opts: &mut Options, url: &str, previous: Option<&Input>) -> Result<()> {
+    let end = opts
+        .end
+        .context("Continuous commentary requires end_seconds")?;
+    ensure!(
+        url.strip_prefix(source::PREFIX)
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+        "Upload the video before starting continuous commentary"
+    );
+    ensure!(
+        end > opts.start && end - opts.start <= WINDOW_LIMIT + 1e-6,
+        "Continuous segments must be longer than zero and no longer than 4 seconds"
+    );
+    if let Some(prev) = previous {
+        ensure!(
+            url == prev.url && prev.options.end.is_some_and(|t| t <= opts.start + 1e-6),
+            "Provide non-overlapping segments of one video in chronological order"
+        );
+    }
+    opts.continuous = true;
+    opts.token_limit = opts.token_limit.min(WINDOW_TOKENS);
+    Ok(())
+}
+
 fn collect(body: &mut Value, field: &str) -> Result<Vec<Input>> {
     let mut result = Vec::new();
     let Some(items) = body[field].as_array() else {
         return Ok(result);
     };
+    let continuous = body["video_options"]
+        .get("continuous")
+        .map(|v| v.as_bool().context("continuous must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
     let mut base = None;
     for (i, msg) in items.iter().enumerate() {
         let Some(parts) = msg["content"].as_array() else {
@@ -218,10 +261,17 @@ fn collect(body: &mut Value, field: &str) -> Result<Vec<Input>> {
                 msg["role"] == "user",
                 "Only user messages can include video"
             );
-            ensure!(
-                result.len() < MAX_FILES,
-                "A request can contain at most four videos"
-            );
+            if continuous {
+                ensure!(
+                    result.len() < MAX_WINDOWS,
+                    "Continuous commentary accepts up to eight video segments"
+                );
+            } else {
+                ensure!(
+                    result.len() < MAX_FILES,
+                    "A request can contain at most four videos"
+                );
+            }
             if base.is_none() {
                 let mut opts = Options::default();
                 if let Some(fps) = body["mm_processor_kwargs"].get("fps") {
@@ -260,6 +310,9 @@ fn collect(body: &mut Value, field: &str) -> Result<Vec<Input>> {
                     .context("A valid video_url is required")?
                     .to_owned()
             };
+            if continuous {
+                window_options(&mut options, &url, result.last())?;
+            }
             result.push(Input {
                 message: i,
                 part: j,
@@ -288,7 +341,10 @@ fn decode_one(
     stop: &Cancel,
 ) -> Result<Decoded> {
     let key = format!(
-        "{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}",
+        "{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}",
+        p.pair_limit,
+        opts.continuous,
+        opts.adaptive,
         p.use_bursts(opts),
         info.offset,
         info.seconds,
@@ -301,21 +357,18 @@ fn decode_one(
         opts.threshold,
         opts.decoder
     );
-    let cache = source
-        .decoded
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(k, _)| k == &key)
-        .map(|(_, v)| v.clone());
+    let cache = source.decoded.lock().unwrap().get(&key);
     let hit = cache.is_some();
     let clip = if let Some(c) = cache {
         c
     } else {
         let c = Arc::new(tools::decode(&source.path, info, opts, &p, stop)?);
-        if c.pixels.len() <= 96 << 20 {
-            *source.decoded.lock().unwrap() = Some((key, c.clone()))
-        }
+        stop.check()?;
+        source
+            .decoded
+            .lock()
+            .unwrap()
+            .put(key, c.clone(), c.pixels.capacity());
         c
     };
     Ok(Decoded { plan: p, clip, hit })
@@ -346,7 +399,7 @@ fn inspect(store: Arc<Store>, inputs: Vec<Input>, stop: &Cancel) -> Result<Vec<I
             // Overlap NVDEC with offline CPU ASR on short clips. Cap
             // speculative RGB storage at 96 MiB and never choose the final
             // plan until the real transcript has been tokenized.
-            let plan = if single && info.seconds <= 60. {
+            let plan = if (single || opts.continuous) && info.seconds <= 60. {
                 Some(Plan::new(&info, opts, opts.token_limit)?).filter(|p| p.tokens() <= 16384)
             } else {
                 None
@@ -459,8 +512,7 @@ fn decode_all(
         opts.max_frames = opts.max_frames.min(2 * (pairs / (len - i)));
         let info = &item.info;
         let p = Plan::new(info, &opts, (remaining / (len - i)).min(opts.token_limit))?;
-        remaining -= p.tokens() + p.groups() * plan::STAMP_ALLOWANCE;
-        pairs -= p.groups();
+        let cap = p.pair_limit;
         // The exact count can narrow the provisional plan. Reuse its RGB
         // buffer only if the dimensions and the full sample grid still fit.
         let early = item.early.filter(|v| v.plan == p);
@@ -469,6 +521,16 @@ fn decode_all(
             Some(data) => data,
             None => decode_one(&source, info, &opts, p, stop)?,
         };
+        let actual = clip.stamps.len();
+        ensure!(
+            actual <= cap && actual <= pairs,
+            "Temporal frame pairs exceed the budget"
+        );
+        let cost = actual * (clip.width * clip.height / 1024 + plan::STAMP_ALLOWANCE);
+        remaining = remaining
+            .checked_sub(cost)
+            .context("Video exceeds the token budget")?;
+        pairs -= actual;
         let mut report = clip.report.clone();
         if hit {
             report["decode_ms"] = json!(0)
@@ -545,6 +607,47 @@ async fn count_prompt(
         .context("Missing input token count")? as usize)
 }
 
+/// Prepare a bounded slice of a local upload. Use the same two analysis
+/// permits and disconnect cancellation as ordinary analysis. No model job,
+/// conversation, transcript publication, or persistent session is created.
+pub async fn preload(store: &Arc<Store>, id: &str, params: Value) -> Result<Value> {
+    let started = Instant::now();
+    let url = format!("{}{id}", source::PREFIX);
+    ensure!(
+        params.is_object() && params.get("url").is_none_or(|v| v == &url),
+        "The preparation URL does not match the uploaded video"
+    );
+    let mut options = Options::default();
+    options.apply(&params)?;
+    window_options(&mut options, &url, None)?;
+    let budget = options.token_limit;
+    let input = Input {
+        message: 0,
+        part: 0,
+        url,
+        options,
+    };
+    let permit = store
+        .analysis
+        .clone()
+        .try_acquire_owned()
+        .context("Two video jobs are already active. Try again shortly.")?;
+    let guard = Guard::new();
+    let stop = guard.0.clone();
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        let _permit = permit;
+        let items = inspect(store, vec![input], &stop)?;
+        let (_, reports) = decode_all(items, budget, &stop)?;
+        stop.check()?;
+        Ok(
+            json!({"ready":true, "prepare_ms":started.elapsed().as_millis(),
+            "cached":reports[0]["cached"],"asr_cached":reports[0]["asr_cached"]}),
+        )
+    })
+    .await?
+}
+
 pub async fn prepare(
     store: &Arc<Store>,
     fleet: &Fleet,
@@ -590,10 +693,27 @@ pub async fn prepare(
     let ctx = fleet.settings.max_context as usize;
     let (budget, reply) = budget(body, ctx, n)?;
     slots(body, field, &items, mode.starts_with("messages"));
+    // Prefetching never calls this path. Publish only after all selected
+    // windows have passed validation, token budgeting, and decoding.
+    let announced = items
+        .iter()
+        .filter(|item| item.info.audio && item.request.options.transcribe)
+        .map(|i| {
+            (
+                i.source.clone(),
+                i.info.clone(),
+                i.request.options.clone(),
+                i.transcript.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
     let stop = guard.0.clone();
     let ((clips, reports), permit) =
         tokio::task::spawn_blocking(move || decode_all(items, budget, &stop).map(|v| (v, permit)))
             .await??;
+    for (source, info, opts, text) in announced {
+        source.announce(&info, &opts, &text);
+    }
     let report = json!({"clips":reports,"base_tokens":n,"reply_reserve":reply,"video_budget":budget,
         "context":ctx,"prepare_ms":t.elapsed().as_millis()});
     Ok(Prepared {
@@ -646,6 +766,46 @@ mod tests {
         opts.end = None;
         opts.start = 12.;
         assert!(info.window(&opts).is_err());
+    }
+    #[test]
+    fn continuous_only_relaxes_the_limit_for_one_ordered_upload() {
+        let url = "splash-video:0123456789abcdef0123456789abcdef";
+        let messages = (0..8).map(|i| json!({"role":"user","content":[
+            {"type":"video_url","video_url":{"url":url,"start_seconds":i*2,"end_seconds":i*2+2,"adaptive_fps":true}}]}))
+            .collect::<Vec<_>>();
+        let b = json!({"messages":messages, "video_options":{"continuous":true}});
+        let result = collect(&mut b.clone(), "messages").unwrap();
+        assert_eq!(result.len(), 8);
+        assert!(result.iter().all(|r| r.options.adaptive
+            && r.options.continuous
+            && r.options.token_limit <= WINDOW_TOKENS));
+        for (path, bad) in [
+            ("/video_options/continuous", json!(false)),
+            ("/video_options/continuous", json!("true")),
+            (
+                "/messages/0/content/0/video_url/url",
+                json!("https://example.org/sample.mp4"),
+            ),
+            (
+                "/messages/1/content/0/video_url/url",
+                json!("splash-video:ffffffffffffffffffffffffffffffff"),
+            ),
+            ("/messages/1/content/0/video_url/start_seconds", json!(1.5)),
+            ("/messages/1/content/0/video_url/end_seconds", json!(7.0)),
+            ("/messages/2/content/0/video_url/adaptive_fps", json!(42)),
+        ] {
+            let mut req = b.clone();
+            *req.pointer_mut(path).unwrap() = bad;
+            assert!(collect(&mut req, "messages").is_err(), "{path}");
+        }
+        let mut over = b.clone();
+        over["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":[{
+                "type":"video_url","video_url":{"url":url,"start_seconds":16.0,"end_seconds":18.0}
+            }]}));
+        assert!(collect(&mut over, "messages").is_err());
     }
     #[test]
     fn room_for_answer() {

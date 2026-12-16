@@ -8,15 +8,25 @@
 >
 > — linjian-ufo
 
-[Video understanding](#video-understanding) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
+[Live streams](#live-streams) · [Video understanding](#video-understanding) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
 
 SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, video, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
 
 > **License notice** · Seppia and its derivatives are covered by the [Business Source License 1.1](vendor/seppia/LICENSE). Review its Additional Use Grant before production use. Splash components retain the [Apache License 2.0](LICENSE-Splash).
 
+## Live streams
+
+Select **Live** in chat to watch a stream with timestamped text commentary and optional local speech recognition. Choose **Share a tab** for a web player, **Stream URL** for HLS, HTTP-FLV or MPEG-TS, or **OBS** for a local RTMP feed. To connect your own application, use **HTTP push** and subscribe to the results with server-sent events. The [Python bridge](tools/live_bridge.py) can also relay RTMP and RTSP playback streams.
+
+In two local RTMP tests with speech recognition on an RTX 4090 D 48 GB, the median time to finish a line was **1,288.5 ms** in the first run and **1,315.5 ms** in the second. Each run covered four two-second segments. Timing began when the engine received each complete segment. Allow additional time for collecting the segment and for network and player buffering.
+
+[Connect a stream](docs/LIVE.md) · [HTTP API](docs/LIVE.md#http-api) · [Commentary latency and test conditions](docs/COMMENTARY.md)
+
 ## Video understanding
 
-Drag an MP4, MOV, MKV or WebM file into chat. Ask about a specific time range, compare a still image with the video, or turn on **Live commentary** to follow playback in two-second segments. The vision encoder processes pairs of frames in time order. Optional local Whisper transcription adds the speaker’s words with timestamps.
+Drag an MP4, MOV, MKV or WebM file into chat. Ask about a time range or compare a still image with the recording. Select **Live commentary** on the attachment to follow playback. **Continuous commentary (beta)** starts checked for each new video. It prepares two-second segments during playback and carries recent frame pairs and dialogue into the next answer. Seeking clears that history. Uncheck the option to analyze each segment independently.
+
+[How continuous commentary works](docs/VIDEO.md#continuous-commentary) · [Compare both modes](docs/COMMENTARY.md#recorded-playback)
 
 **400.6 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. Measure video sampling, transcription and end-to-end latency separately.
 

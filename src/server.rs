@@ -24,6 +24,7 @@ pub struct App {
     session: String,
     responses: Responses,
     videos: Arc<crate::video::Store>,
+    live: crate::video::live::Hub,
 }
 impl App {
     pub fn router(fleet: Arc<Fleet>, key: &str) -> Router {
@@ -37,6 +38,7 @@ impl App {
             ),
             responses: Responses::default(),
             videos: crate::video::Store::start(),
+            live: crate::video::live::Hub::default(),
         };
         Router::new().fallback(route).with_state(Arc::new(app))
     }
@@ -52,7 +54,7 @@ impl App {
                 .is_some_and(|x| x.split(';').any(|c| c.trim() == self.session))
     }
 }
-fn error(code: u16, msg: &str, anthropic: bool) -> Response {
+pub(crate) fn error(code: u16, msg: &str, anthropic: bool) -> Response {
     (
         StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(failure(code, msg, anthropic)),
@@ -70,6 +72,10 @@ fn asset(path: &str) -> Option<Response> {
         "/chat-assets/windows.css" => (
             "text/css; charset=utf-8",
             include_str!("../assets/chat-assets/windows.css"),
+        ),
+        "/chat-assets/live.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/chat-assets/live.js"),
         ),
         "/chat-assets/video.js" => (
             "text/javascript; charset=utf-8",
@@ -203,6 +209,9 @@ async fn route(
             false,
         );
     }
+    if path == "/v1/live" || path.starts_with("/v1/live/") {
+        return app.live.route(path, req, local, fleet, &app.videos).await;
+    }
     if path == "/v1/videos" && method == Method::POST {
         if h.get(header::CONTENT_LENGTH)
             .and_then(|s| s.to_str().ok()?.parse::<u64>().ok())
@@ -227,6 +236,24 @@ async fn route(
         };
     }
     if let Some(rest) = path.strip_prefix("/v1/videos/") {
+        if method == Method::POST
+            && let Some(id) = rest.strip_suffix("/prepare")
+        {
+            let Ok(data) = to_bytes(req.into_body(), 8192).await else {
+                return error(413, "Video preparation request too large", false);
+            };
+            let Ok(options) = serde_json::from_slice::<Value>(&data) else {
+                return error(
+                    400,
+                    "Video preparation settings must be a JSON object",
+                    false,
+                );
+            };
+            return match crate::video::preload(&app.videos, id, options).await {
+                Ok(result) => ([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response(),
+                Err(e) => error(400, &e.to_string(), false),
+            };
+        }
         if method == Method::GET
             && let Some(id) = rest.strip_suffix("/preview")
         {
@@ -277,6 +304,7 @@ async fn route(
             "/v1/models"=>Json(json!({"object":"list","data":[model.card(fleet.settings.max_context)]})).into_response(),
             "/status"|"/v1/stats"=>{
                 let mut v=fleet.status();
+                v["live_active"]=json!(app.live.active());
                 v["video_jobs"]=json!({"active":app.videos.active(),"transfers":app.videos.uploading()});
                 Json(v).into_response()
             },
@@ -336,6 +364,13 @@ async fn route(
     drop(buf);
     if matches!(mode, "release" | "stop") && body != json!({}) {
         return error(400, "This operation takes no arguments", false);
+    }
+    if matches!(mode, "load" | "release") && app.live.active() {
+        return error(
+            409,
+            "Stop live commentary before switching or unloading the model",
+            false,
+        );
     }
     if matches!(mode, "stop" | "load" | "release") && app.videos.active() != 0 {
         return error(409, "Video analysis in progress. Try again shortly.", false);

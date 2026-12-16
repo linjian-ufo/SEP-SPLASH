@@ -1,6 +1,6 @@
 # Video understanding in SEP-SPLASH
 
-[Return to the README](../README.md#video-understanding) · [API example](#send-a-video-with-powershell) · [Timing and tests](#timing-and-tests)
+[Return to the README](../README.md#video-understanding) · [Continuous commentary](#continuous-commentary) · [Live streams](LIVE.md) · [API example](#send-a-video-with-powershell) · [Timing and tests](#timing-and-tests)
 
 Ask a question about a whole recording, select a time range, or follow an uploaded file as it plays. The service passes timestamped pairs of RGB frames to the Qwen4 vision encoder. Optional local transcription gives the model a separate, timestamped account of speech.
 
@@ -27,11 +27,16 @@ Increase **Rate** for fast motion. **Scene detection** favors cuts within sampli
 
 For example, ask *What changed on screen after the speaker started reading? Separate visible actions from the spoken words and include timestamps.* Check **Show local transcript** against the audio before quoting it. Names and words at segment boundaries can be misheard.
 
-### Live commentary
+### Continuous commentary
 
-Click **Live commentary** to play the attached file, initially muted. The player submits each completed two-second segment independently, using the chosen range and sampling settings. It disables reasoning and sets temperature to zero for commentary. The main chat keeps its own settings.
+1. Add a recording. **Continuous commentary (beta)** starts checked when you add a video. Leave it checked for questions that depend on what happened earlier. Uncheck it to analyze segments independently.
+2. Choose a range, quality and optional speech settings. Click **Live commentary** on the attachment. Playback starts muted. The player uses two-second segments, disables reasoning and sets temperature to zero for commentary. Chat keeps its own settings.
+3. Read each line as it streams. The timing starts when the segment ends. The engine can decode frame pairs and transcribe audio while the segment plays, so some work has already finished by then. The first-text and completion times reflect the remaining wait. If preparation fails, the request can still process the segment on demand.
+4. Seek to jump to a different point. The player cancels pending work and clears its visual and text history. Close the dialog to stop. If playback gets ahead of the model, it pauses at the next boundary and resumes when the previous result arrives. The dialog displays up to 120 results.
 
-Each result shows the segment and request duration. Allow time for the segment to play as well. If processing falls behind, playback pauses at the next boundary until the previous result arrives. Seek to replay a section, or close the dialog to stop playback and cancel the current request. The dialog keeps the latest 120 results for that session.
+For a live source, select **Live** next to the message box. [Stream commentary](LIVE.md) favors recent footage and can skip segments if the model falls behind.
+
+The vision encoder sees timestamped pairs of frames in playback order. With **Scene detection** on, continuous mode can sample fewer frames in still scenes and adjust pairs around cuts. The player preserves earlier turns so the model can reuse the matching part of its context. After eight segments, it keeps the last visual segment and up to ten short text excerpts of up to 96 characters each. Earlier descriptions can contain mistakes.
 
 Browsers that cannot play the original stream can use a converted H.264/AAC preview of up to 30 seconds. Commentary can follow only the playable portion. **Send** analyzes the original upload, including any selected range beyond the preview. The timeline tool below can also cover the full file.
 
@@ -93,9 +98,29 @@ All video endpoints require authentication. Use `GET /v1/videos/{id}/preview` fo
 
 For streaming, set `stream` to `true` on the chat request. For `/v1/responses` use `{"type":"input_video","video_url":"…"}`. For `/v1/messages` use `{"type":"video","source":{"type":"url","url":"…"}}`. The token counter at `/v1/chat/completions/count_tokens` and `/apply-template` perform the media processing needed to calculate visual tokens.
 
+### Continuous commentary over HTTP
+
+Upload a recording once as in the example above. Send `"video_options": {"continuous": true}` at the top level of a chat request. In each user turn, supply a `video_url` part for one segment. The following object is the value of `video_url`. Replace the placeholder with the upload URL.
+
+```json
+{
+  "url": "splash-video:<upload-id>",
+  "start_seconds": 0,
+  "end_seconds": 2,
+  "preset": "realtime",
+  "fps": 1,
+  "scene_detection": true,
+  "adaptive_fps": true
+}
+```
+
+- To prepare the segment early, POST the same object as JSON to `/v1/videos/{id}/prepare` with authentication. The result contains `ready`, `prepare_ms`, `cached` and `asr_cached`. Preparation runs no language model and publishes no transcript. Use the same settings when requesting the answer.
+- Set `stream` to `true` to receive text as it is generated. Include previous user and assistant turns on the next request. Keep up to eight ordered, non-overlapping segments from a single upload, each longer than zero and at most four seconds. Reset the turns after seeking. The [timeline client](../tools/video_timeline.py) shows how to manage the history.
+- Each segment has a ceiling of 1,792 visual tokens including timestamps and delimiters. The per-upload caches hold up to 96 MiB of decoded media and 1 MiB of speech data. Memory pressure or a change in sampling settings can require another decode.
+
 ### Limits and sampling
 
-- A request can include up to four videos across user turns. Each source is limited to 1 GiB and two hours. The store holds up to eight uploads totaling 4 GiB. Handles expire after 30 minutes without access. Two analyses and two transfers or previews can be active at once.
+- An ordinary request can include up to four videos across user turns. The continuous mode above has its own segment limit. Each source is limited to 1 GiB and two hours. The store holds up to eight uploads totaling 4 GiB. Handles expire after 30 minutes without access. Two analyses and two transfers or previews can be active at once.
 - `decoder` accepts `auto`, `nvdec` or `cpu`. Automatic decoding tries NVDEC with GPU scaling when possible, then NVDEC with host scaling and finally CPU decoding. Strict `nvdec` returns an error when hardware decoding fails.
 - `fps` accepts 0.01 to 60. `scene_threshold` accepts 0 to 1 and defaults to 0.18. Set `scene_detection` to `false` for uniform sampling. `max_frames` accepts 2 to 2,048 and `max_tiles` accepts 16 to 4,096.
 - The [planner](../src/video/plan.rs) uses the available context after counting the prompt, chat history and transcript and reserving space for the answer. It adapts resolution and sampling across the chosen time range. `max_video_tokens` sets a request ceiling from 32 to 131,072. Up to 1,024 temporal pairs share this budget, including space for timestamps and delimiters.
@@ -110,11 +135,12 @@ The number next to a chat answer is generated text tokens per second. Measure up
 With the server running, use the Python tools from the repository root. They connect to loopback and read the same default key file as SEP-SPLASH. If the service uses `--api-key-file`, set `SPLASH_API_KEY_FILE` to that file path for the Python clients.
 
 ```powershell
-python -X utf8 tools/video_timeline.py .\sample.mp4 --window 2 --pace
+python -X utf8 tools/video_timeline.py .\sample.mp4 --window 2 --pace --continuous
+python -X utf8 tools/benchmark_commentary.py .\sample.mp4 --repeat 3
 python -X utf8 tools/benchmark_video.py .\sample.mp4 --preset balanced --repeat 3
 ```
 
-Add `--speech en`, `--speech zh` or `--speech auto` to include transcription. The benchmark warms up the model, uploads a fresh copy per run and reports median first-text and completion latency including upload. Use an idle server and keep the prompt, clip, model, preset and speech settings fixed between runs.
+Add `--speech en`, `--speech zh` or `--speech auto` to include transcription. The [commentary benchmark](../tools/benchmark_commentary.py) compares independent and continuous playback. See [latency measurements](COMMENTARY.md) for metric definitions. The whole-video benchmark warms up the model, uploads a fresh copy per run and reports median first-text and completion latency including upload. Use an idle server and keep the prompt, clip, model, preset and speech settings fixed between runs.
 
 For a CPU-only check, put FFmpeg and FFprobe on `PATH` and run the following command. It creates a short test clip, verifies frame order, timestamps, cache reuse, preview conversion and handle deletion, then removes temporary files. It requires FFV1 and libx264 support.
 
@@ -125,7 +151,9 @@ cargo test --release --locked video_cpu_round_trip -- --ignored
 The regular Windows build runs the [CUDA temporal patch test](../native/test_video.cpp). For [model integration tests](../tests/video_integration.py), start a separate 512K vision server on port 18089 with NVDEC available. The test creates temporary files using FFmpeg with libx264, libvpx-vp9 and FFV1. It checks reversed color sequences, mixed image and video input, multiple containers, token counts, streaming, authentication and deletion.
 
 ```powershell
+node --test tests/video_stream.test.js tests/live_stream.test.js
 python -X utf8 tests/video_integration.py --port 18089
+python -B -X utf8 tests/video_continuity.py --port 18089
 ```
 
 To check the speech path too, append `--speech-sample .\voice.mp4 --speech-language en` with a local recording containing clear speech in its first 15 seconds.
