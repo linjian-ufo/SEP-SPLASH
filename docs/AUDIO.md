@@ -11,6 +11,8 @@ Use **Live listening** beside the message box to ask about a conversation while 
 | Local file | Select an audio file or video with a soundtrack. Playback controls how much the server hears. A dropped audio-only MP4 opens the audio workflow. |
 | External | Start a session, then run the bridge command shown in the panel or send PCM from an application. |
 
+Browser capture requires a secure context such as the loopback address, Web Audio and AudioWorklet. Microphone and screen sharing additionally depend on the corresponding browser capture permissions. Browsers without capture support can use **External**. Copy the generated command, replace `audio.wav` with your file and run it on the client with [the bridge](#send-a-stream-from-a-client). Keep the panel open while receiving results.
+
 For synchronized video and sound, enable **Direct audio** on the [video attachment](VIDEO.md) or in [Live](LIVE.md). The same model receives the visual and acoustic features. Supply only sources you have permission to process.
 
 ## Install on the GPU host
@@ -88,6 +90,8 @@ Use the same bearer authentication as the chat API. The engine accepts one activ
   "speaker": "off"
 }
 ```
+
+A `result` applies to its audio window. Later windows may change the answer. In one synthetic color test, the model answered “green” at 1.6 seconds of audio and corrected it to “blue” at 2.3 seconds. The final window at 4.4 seconds also returned “blue.” The times mark positions in the recording. For decisions that depend on exact names, numbers or instructions, wait for the relevant phrase to finish and confirm the answer.
 
 The update interval is 300–5,000 ms. The audio window is 1,000–30,000 ms and must cover at least one interval. Each answer permits 8–256 generated tokens. Choose `off`, `light` or `strong` for `denoise` and `off`, `first` or `reference` for `speaker`. With `reference`, also send `reference_pcm16` as Base64 for exactly 96,000 raw bytes, without a WAV header. Both focus modes require `denoise` set to `off`.
 

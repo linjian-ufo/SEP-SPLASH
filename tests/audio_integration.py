@@ -79,6 +79,12 @@ def check_session(port, path):
     try:
         assert len(sessions) == 1
         url = sessions[0]["url"]
+        # The client must see the stream open before a publisher sends any PCM.
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as stream:
+            stream.request("GET", url + "/events", headers={"Authorization": auth})
+            with stream.getresponse() as response:
+                assert response.status == 200
+                assert response.readline().strip().lstrip(b":").strip() == b"listening"
         request(url + "/chunks/1", bytes(2), expected=(409,))
         request(url + "/chunks/0", bytes(3), expected=(400,))
         request(url + "/chunks/0", bytes(32002), expected=(413,))

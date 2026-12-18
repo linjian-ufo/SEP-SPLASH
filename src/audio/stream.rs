@@ -378,7 +378,13 @@ impl Session {
                 }
             }
         });
-        let mut response = Sse::new(stream)
+        // Flush the SSE connection before any audio arrives. An SSE comment
+        // does not consume a cursor or enter the retained event history.
+        use futures_util::StreamExt;
+        let opening = futures_util::stream::once(async {
+            Ok::<_, Infallible>(Event::default().comment("listening"))
+        });
+        let mut response = Sse::new(opening.chain(stream))
             .keep_alive(KeepAlive::default())
             .into_response();
         response

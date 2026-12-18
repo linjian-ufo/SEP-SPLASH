@@ -84,7 +84,7 @@ Choose a smaller context if the model and its working memory do not fit. Visit [
    ```
 
 3. Open [chat on the Mac](http://127.0.0.1:8080/). The page uses the server’s loopback session. Use the same port on both ends so that the browser Host and Origin checks pass. If 8080 is taken, choose another port on the server, in both places in the tunnel command and in the browser URL.
-4. Choose **Live listening** for a microphone, a file or a shared tab. Grant access only to an intended source. Tab audio depends on the browser and OS. Use a current Chromium browser for sharing. For a video call or screen recording, use **Live** for the combined picture and soundtrack.
+4. Choose **Live listening** for a microphone, a file or a shared tab. Grant access only to an intended source. Tab audio depends on the browser and OS. Use a current desktop Chromium browser for sharing. A browser with no Web Audio capture can still receive live results. Choose **External**, click **Start listening** and use the Python bridge on the client. For a video call or screen recording, use **Live** for the combined picture and soundtrack.
 5. Close the SSH connection with Ctrl+C when finished. This closes the tunnel and leaves the remote engine running.
 
 A forwarded browser can control the server as a local user, including changing models. Bind the client end to loopback and keep the computer private. Media you send is processed by the remote GPU host. A source URL is fetched by the host. Local file selection, microphone capture and screen sharing happen on the client.
@@ -127,4 +127,8 @@ PY
 
 ## Validation scope
 
-The Windows and Linux x86-64 builds were exercised on one RTX 4090 D 48 GB. Linux testing used Ubuntu 24.04 under WSL2 with CUDA 13.5.79. The tests included a 512K configuration with profile 8, DFlash2, a WAV file, an audio-only MP4, streaming PCM, video and live commentary. The macOS client instructions describe remote access. No physical Mac or bare-metal Linux test was performed.
+The Windows and Linux x86-64 builds were exercised on one RTX 4090 D 48 GB. Linux testing used Ubuntu 24.04 under WSL2 with CUDA 13.5.79. The tests included a 512K configuration with profile 8, DFlash2, a WAV file, an audio-only MP4, streaming PCM, video and live commentary.
+
+On Windows, Chromium handled a synthetic microphone, tab audio, WAV and an audio-only MP4. A WebKit build without capture support used **External** and the Python bridge to send the recording. Both browser engines returned the expected color.
+
+The remote test used Windows OpenSSH to forward the browser and Python client to the Ubuntu server over loopback. Chromium received audio from an MP4 and a shared tab. WebKit received live results through the Python bridge. The test covered the connection used by the macOS instructions. No physical Mac or bare-metal Linux test was performed.

@@ -1,7 +1,17 @@
 // Direct local sound. No browser speech recognition, transcript API, or persistence.
 const DirectAudioUI = (() => {
   const trigger = document.getElementById('open-audio');
-  const micSupport = () => navigator.mediaDevices && window.AudioWorkletNode;
+  function sourceIssue(source) {
+    if (source === 'bridge') return '';
+    if (!window.isSecureContext) return 'Use a loopback address or HTTPS to capture sound.';
+    if (!window.AudioContext || !window.AudioWorkletNode)
+      return 'This browser lacks Web Audio capture. Choose External to stream audio with the Python bridge.';
+    if (source === 'mic' && !navigator.mediaDevices?.getUserMedia)
+      return 'Microphone input is unavailable. Choose Local file or External.';
+    if (source === 'share' && !navigator.mediaDevices?.getDisplayMedia)
+      return 'Audio sharing is unavailable. Use Chrome or Edge, or choose External.';
+    return '';
+  }
   const root = '/v1/audio/live';
   const isAudio = file => file.type.startsWith('audio/') || /\.(wav|flac|mp3|ogg|oga|m4a|aac|opus|weba)$/i.test(file.name);
   // MP4 is a container. Read only the track-handler headers, skipping mdat
@@ -133,7 +143,7 @@ const DirectAudioUI = (() => {
     document.body.appendChild(panel);
     const el=id=>panel.querySelector('#audio-'+id);
     const sources=[...el('sources').querySelectorAll('button')];
-    let source=file?'file':'mic', chosen, blob, active, closed=false, previous;
+    let source=file?'file':sourceIssue('mic')?'bridge':'mic', chosen, blob, active, closed=false, previous;
     const preview=el('preview');
     const meter=el('level');
     for(let i=0;i<38;i++) meter.append(document.createElement('i'));
@@ -150,7 +160,7 @@ const DirectAudioUI = (() => {
     function warn(message='') { el('error').textContent=message; el('error').hidden=!message; }
     if(focusAvailable){
       el('noise').add(new Option('Speaker · intro','first'));
-      el('noise').add(new Option('Speaker · file','reference'));
+      if(window.OfflineAudioContext)el('noise').add(new Option('Speaker · file','reference'));
     }
     function updateSpeaker(){
       const mode=el('noise').value;
@@ -185,14 +195,15 @@ const DirectAudioUI = (() => {
       source=value;
       warn(ready?'':'Install qwen4-direct-audio.bin before listening.');
       for (const button of sources) button.setAttribute('aria-pressed',String(button.dataset.source===value));
-      el('hint').textContent=tips[value];
+      const issue=sourceIssue(value);
+      el('hint').textContent=issue || tips[value];
       el('noise').value='off';
       updateSpeaker();
       el('devices').hidden=value!=='mic';
       el('mix-wrap').hidden=value!=='share';
       el('file-wrap').hidden=value!=='file';
       if(value!=='file') preview.pause();
-      el('go').disabled=!ready;
+      el('go').disabled=!ready || Boolean(issue);
       if(value==='mic' && navigator.mediaDevices?.enumerateDevices) {
         navigator.mediaDevices.enumerateDevices().then(items=>{
           if(closed || active)return;
@@ -218,7 +229,7 @@ const DirectAudioUI = (() => {
         const d=preview.duration;
         const only=/\.(mp4|m4v|mov)$/i.test(f.name)?'Audio track · ':'';
         el('name').textContent=only+f.name+(Number.isFinite(d)?' · '+clock(d*1000):'');
-        el('hint').textContent='Seek in the player to start listening at that time.';
+        if(source==='file')el('hint').textContent=sourceIssue('file') || 'Seek in the player to start listening at that time.';
       };
     }
     function running(value) {
@@ -361,8 +372,8 @@ const DirectAudioUI = (() => {
     }
     async function acquire(s) {
       if(source==='bridge') return;
-      if(!window.isSecureContext)throw new Error('Capture requires HTTPS or a local address such as 127.0.0.1.');
-      if(!micSupport())throw new Error('Use a recent Chrome or Edge version for this source.');
+      const issue=sourceIssue(source);
+      if(issue)throw new Error(issue);
       if(source==='file' && !chosen)throw new Error('Choose an audio or video file first.');
       const register=stream=>{
         if(s!==active){stream.getTracks().forEach(t=>t.stop());throw new Error('The connection closed. Capture stopped.');}
@@ -376,7 +387,8 @@ const DirectAudioUI = (() => {
       // Request display sharing inside the click gesture. No screen images
       // enter the audio graph, recording API or outgoing HTTP requests.
       if(source==='share'){
-        if(!navigator.mediaDevices.getDisplayMedia)throw new Error('Use a recent Chrome or Edge version for this source.');
+        if(el('mix').checked && !navigator.mediaDevices.getUserMedia)
+          throw new Error('Turn off microphone mixing to share audio in this browser.');
         register(await navigator.mediaDevices.getDisplayMedia({
           video:{frameRate:{ideal:1,max:2}},audio:{noiseSuppression:false,autoGainControl:false,echoCancellation:false},
           systemAudio:'include',selfBrowserSurface:'exclude'
@@ -468,7 +480,10 @@ const DirectAudioUI = (() => {
         const response=await json.json();
         if(s!==active){remove(response.url);return;}
         s.url=response.url;
-        s.events=events(await request(response.events,{signal}),item=>display(s,item))
+        // Some browsers wait for the first body bytes before resolving fetch.
+        // The publisher must be able to start before the first event arrives.
+        s.events=request(response.events,{signal})
+          .then(r=>events(r,item=>display(s,item)))
           .then(()=>{if(s===active)failure(s,new Error('The connection closed. Capture stopped.'));}).catch(e=>failure(s,e));
         if(s!==active || s.ending)return;
         if(source==='bridge'){

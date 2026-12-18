@@ -95,3 +95,25 @@ test('Malformed lengths, nesting and excess boxes fail closed', async () => {
     assert.equal(await audioOnly(localFile(bytes)),false);
   }
 });
+
+test('File playback, microphone, display capture and external audio have separate requirements', () => {
+  const start = script.indexOf('function sourceIssue(');
+  const stop = script.indexOf('const root', start);
+  assert.ok(start >= 0 && stop > start);
+  const window = {isSecureContext: true};
+  const navigator = {};
+  const issue = vm.runInNewContext(script.slice(start,stop) + '\nsourceIssue', {window,navigator});
+  assert.equal(issue('bridge'), '');
+  assert.match(issue('file'), /External/);
+  window.AudioContext = window.AudioWorkletNode = function() {};
+  assert.equal(issue('file'), '');
+  assert.ok(issue('mic') && issue('share'));
+  navigator.mediaDevices = {getUserMedia() {}};
+  assert.equal(issue('mic'), '');
+  assert.ok(issue('share'));
+  navigator.mediaDevices.getDisplayMedia = function() {};
+  assert.equal(issue('share'), '');
+  window.isSecureContext = false;
+  assert.ok(issue('mic'));
+  assert.equal(issue('bridge'), '');
+});
