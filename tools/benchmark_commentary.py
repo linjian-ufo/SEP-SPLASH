@@ -1,6 +1,6 @@
 """Compare independent and continuous commentary on an existing local server.
 
-Example: python -X utf8 tools/benchmark_commentary.py clip.mp4 --speech zh --repeat 3
+Example: python -X utf8 tools/benchmark_commentary.py clip.mp4 --direct-audio --repeat 3
 Both methods run at playback speed. Use a short clip and a dedicated server.
 The optional CSV holds timings and counters only. No prompts, media, or answers.
 """
@@ -40,7 +40,7 @@ def segments(length):
 
 
 def measure(api, video, args, run, live, pool):
-    audio = bool(args.speech and video["info"]["audio"])
+    audio = bool((args.direct_audio or args.speech) and video["info"]["audio"])
     question = ("Write two short sentences. Describe the visible scene or change, then summarize the speech. Say when speech is unclear. Do not invent missing words."
                 if audio else "In one short sentence, describe the current scene and any visible changes.")
     windows = list(segments(video["info"]["seconds"]))
@@ -52,8 +52,8 @@ def measure(api, video, args, run, live, pool):
     pending = None
 
     def part(a, b):
-        meta = {"url": video["url"], "preset": args.preset, "fps": fps, "language": args.speech or "auto",
-                "transcribe": audio, "scene_detection": True, "start_seconds": a, "end_seconds": b}
+        meta = {"url": video["url"], "preset": args.preset, "fps": fps,
+                "direct_audio": audio, "scene_detection": True, "start_seconds": a, "end_seconds": b}
         if live:
             meta["adaptive_fps"] = True
         return {"type": "video_url", "video_url": meta}
@@ -107,7 +107,7 @@ def measure(api, video, args, run, live, pool):
                          preset=args.preset, fps=fps, audio=audio, start=round(a, 4), end=round(b, 4),
                          decoder=clip["decoder"], frames=clip["sampled_frames"], video_tokens=clip["video_tokens"],
                          preload_ms=prep_ms, prepare_ms=meta["prepare_ms"], cached=clip["cached"],
-                         speech_cached=clip["asr_cached"], reused_tokens=last["reused_tokens"],
+                         speech_cached=clip["audio_cached"], reused_tokens=last["reused_tokens"],
                          first_visible_ms=round(((first or end)-deadline)*1000, 2),
                          complete_ms=round((end-deadline)*1000, 2), output_tokens=last["generated_tokens"],
                          decode_s=last["decode_s"], decode_tok_s=round(last["decode_tok_s"], 2)))
@@ -127,8 +127,8 @@ def run(args):
                 raise RuntimeError("The model changed or another video task is running")
             video = api.upload(args.path)
             try:
-                if args.speech and not video["info"]["audio"]:
-                    raise RuntimeError("Transcription requires a video with an audio track")
+                if (args.direct_audio or args.speech) and not video["info"]["audio"]:
+                    raise RuntimeError("Direct audio requires a video with an audio track")
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     rows = measure(api, video, args, n, live, pool)
             finally:
@@ -157,7 +157,8 @@ if __name__ == "__main__":
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--preset", choices=["realtime", "balanced", "detail"], default="realtime")
-    p.add_argument("--speech", metavar="LANG")
+    p.add_argument("--direct-audio", action="store_true", help="Include acoustic features in the prompt.")
+    p.add_argument("--speech", metavar="LANG", help="Compatibility alias for --direct-audio. LANG is ignored.")
     p.add_argument("--fps", type=float)
     p.add_argument("--csv", type=Path)
     options = p.parse_args()

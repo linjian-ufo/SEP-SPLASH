@@ -14,7 +14,7 @@ pub const DEFAULT_CTX: u32 = 524288;
 #[derive(Parser)]
 #[command(
     version,
-    about = "SEP-SPLASH · Windows / RTX 4090 D 48 GB / DFlash2",
+    about = "SEP-SPLASH · Windows and Linux / RTX 4090 D 48 GB / DFlash2",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -196,10 +196,23 @@ pub fn home() -> Result<PathBuf> {
         .into())
 }
 pub fn key_path() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(env::var_os("APPDATA").context("APPDATA is not set")?)
-            .join("SEP-SPLASH/api-key.txt"),
-    )
+    if let Some(path) = env::var_os("SPLASH_API_KEY_FILE").filter(|p| !p.is_empty()) {
+        return Ok(path.into());
+    }
+    #[cfg(windows)]
+    let base = PathBuf::from(env::var_os("APPDATA").context("APPDATA is not set")?);
+    #[cfg(not(windows))]
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".config"))
+        })
+        .context("Set HOME, XDG_CONFIG_HOME or SPLASH_API_KEY_FILE")?;
+    Ok(base.join("SEP-SPLASH/api-key.txt"))
 }
 pub fn secret(path: &Path) -> Result<String> {
     let key = fs::read_to_string(path)
@@ -313,10 +326,20 @@ impl Model {
     }
     pub fn card(&self, ctx: u32) -> Value {
         let video = self.vision.is_some() && crate::video::ready();
+        let mut modalities = if video {
+            vec!["text", "image", "video"]
+        } else if self.vision.is_some() {
+            vec!["text", "image"]
+        } else {
+            vec!["text"]
+        };
+        if crate::audio::installed() {
+            modalities.push("audio");
+        }
         json!({"id":self.id,"object":"model","owned_by":"splash-4090d","created":0,"max_model_len":ctx,
-            "context_length":ctx,"input_modalities":if video{vec!["text","image","video"]}else if self.vision.is_some(){vec!["text","image"]}else{vec!["text"]},
+            "context_length":ctx,"input_modalities":modalities,"audio":crate::audio::capabilities(),
             "reasoning":{"thinks":true,"default":"high","efforts":["low","high","xhigh"]},
-            "video":{"enabled":video,"local_asr":video && crate::video::asr_ready(),"temporal_patch":2,"max_video_tokens":crate::video::MAX_TOKENS,
+            "video":{"enabled":video,"local_asr":false,"direct_audio":video && crate::audio::installed(),"temporal_patch":2,"max_video_tokens":crate::video::MAX_TOKENS,
                 "live":video,"continuous":video,"max_windows":crate::video::MAX_WINDOWS,
                 "max_window_seconds":crate::video::WINDOW_LIMIT,"window_tokens":crate::video::WINDOW_TOKENS},
             "limits":{"video_bytes":if video{crate::video::MAX_BYTES}else{0},"videos":if video{crate::video::MAX_FILES}else{0},"request_bytes":33554432,"images":16,"image_bytes":16777216,"image_source_pixels":67108864,"pdf_bytes":0,"pdf_pages":0}})

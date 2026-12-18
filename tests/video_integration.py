@@ -12,12 +12,12 @@ import base64
 import http.client
 import json
 import re
-import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from client_paths import ffmpeg_path
 from video_timeline import LocalVideo
 
 
@@ -160,33 +160,26 @@ def check(api, d):
 
 
 def check_speech(api, path, language):
-    """Optional voiced fixture supplied by the local operator. No saved transcript."""
-    from contextlib import closing
+    """Only decoded audio may be cached. The former transcript endpoint stays absent."""
     video = api.upload(path)
     route = "/v1/videos/" + video["id"] + "/transcript"
     try:
         assert video["info"]["audio"], "An audio track is required"
-        with closing(http.client.HTTPConnection("127.0.0.1", api.port, timeout=5)) as c:
-            c.request("GET", route)
-            assert c.getresponse().status == 401
-        api.request("GET",route,expected=404)
+        api.request("GET", route, expected=404)
         end = min(15, video["info"]["seconds"])
-        body = prompt(video["url"], preset="realtime",transcribe=True,language=language,end_seconds=end)
-        for cached in [False,True]:
+        for cached in [False, True]:
+            fields = {"direct_audio": True} if not cached else {"transcribe": True, "language": language}
+            body = prompt(video["url"], preset="realtime", denoise="light", end_seconds=end, **fields)
             _, telemetry = api.request("POST", "/v1/chat/completions/count_tokens", body)
             clip = telemetry["clips"][0]
-            assert clip["asr"] == "local_whisper", "Provide audible speech within the first 15 s"
-            assert clip["asr_cached"] is cached
-            record, _ = api.request("GET",route)
-            assert record["language"] == language and record["realtime"]
-            assert record["start_seconds"] == 0 and abs(record["duration"]-end) < 0.001
-            assert record["text"].startswith("[")
-            stats, _ = api.request("GET","/v1/stats")
-            assert record["text"] not in json.dumps([stats,telemetry],ensure_ascii=False)
+            assert clip["asr"] == "disabled" and "transcript" not in clip
+            assert clip["audio"] == "direct" and clip["audio_tokens"] > 0, "Provide audible speech"
+            assert clip["audio_cached"] is cached
+            api.request("GET", route, expected=404)
     finally:
         api.remove(video)
-    api.request("GET",route,expected=404)
-    print("Authorized local transcript, timestamps, cache, redaction and expiry on deletion OK")
+    api.request("GET", route, expected=404)
+    print("Direct audio, legacy option, cache, absence of transcripts and deletion OK")
 
 
 def main():
@@ -195,9 +188,7 @@ def main():
     p.add_argument("--speech-sample", type=Path, help="Local video containing speech in its first 15 seconds.")
     p.add_argument("--speech-language", default="auto")
     opts = p.parse_args()
-    ff = ROOT / "dist/media-tools/ffmpeg.exe"
-    if not ff.exists():
-        ff = Path(shutil.which("ffmpeg") or "ffmpeg")
+    ff = ffmpeg_path()
     with TemporaryDirectory() as td:
         fixture(ff, Path(td))
         api = LocalVideo(opts.port)

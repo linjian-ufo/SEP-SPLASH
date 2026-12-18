@@ -1,3 +1,4 @@
+mod audio;
 mod budget;
 mod config;
 mod cuda;
@@ -10,17 +11,31 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use config::{Action, Cli, Model, Serve};
 use scheduler::Fleet;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     io::{BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpStream},
-    os::windows::process::CommandExt,
     process::Command,
     time::Duration,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     System::Console::{SetConsoleCP, SetConsoleOutputCP},
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
+#[cfg(not(windows))]
+fn browser(port: u16) {
+    // A Linux host can be headless. Always print the URL even without a browser.
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        std::thread::spawn(move || {
+            let _ = Command::new("xdg-open")
+                .arg(format!("http://127.0.0.1:{port}/"))
+                .status();
+        });
+    }
+}
+#[cfg(windows)]
 fn browser(port: u16) {
     let url: Vec<u16> = format!("http://127.0.0.1:{port}/\0")
         .encode_utf16()
@@ -84,7 +99,10 @@ fn stop(port: u16) -> Result<()> {
 async fn serve(mut models: Vec<Model>, s: Serve) -> Result<()> {
     let i = config::configure(&mut models, &s)?;
     let port = s.port;
-    let key = config::secret(&s.api_key_file.clone().unwrap_or(config::key_path()?))?;
+    let key = match &s.api_key_file {
+        Some(path) => config::secret(path)?,
+        None => config::secret(&config::key_path()?)?,
+    };
     let listener = tokio::net::TcpListener::bind((s.host, port))
         .await
         .with_context(|| {
@@ -132,6 +150,7 @@ async fn serve(mut models: Vec<Model>, s: Serve) -> Result<()> {
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
     unsafe {
         SetConsoleOutputCP(65001);
         SetConsoleCP(65001);
@@ -156,12 +175,14 @@ async fn main() -> Result<()> {
                 println!("[{}] {}  {}  {}", m.key, m.label, m.id, state);
             }
             if std::env::args().any(|x| x == "doctor") {
-                let out = Command::new("nvidia-smi")
+                let mut cmd = Command::new("nvidia-smi");
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000);
+                let out = cmd
                     .args([
                         "--query-gpu=name,driver_version,memory.total,memory.free,compute_cap",
                         "--format=csv",
                     ])
-                    .creation_flags(0x08000000)
                     .output()?;
                 println!("{}", String::from_utf8_lossy(&out.stdout));
                 ensure!(out.status.success(), "NVIDIA driver not detected");
@@ -177,7 +198,7 @@ async fn main() -> Result<()> {
                 let key = config::key_path()?;
                 config::secret(&key)?;
                 println!(
-                    "CUDA DLL and Rust ABI match · Key file readable at {} · Default context {} tokens",
+                    "CUDA library and Rust ABI match · Key file readable at {} · Default context {} tokens",
                     key.display(),
                     config::DEFAULT_CTX
                 );

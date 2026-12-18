@@ -9,7 +9,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import statistics
 import subprocess as sp
@@ -18,6 +17,7 @@ import time
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / "tools"))
+from client_paths import ffmpeg_path
 from video_timeline import LocalVideo
 from live_bridge import adapter_command
 
@@ -44,7 +44,7 @@ def session(api, **config):
     s = api.request("POST", "/v1/live", config)[0]
     path = "/v1/live/" + s["id"]
     try:
-        check(s["source"] == config["source"] and s["transcribe"] == config.get("transcribe", False), "session flags")
+        check(s["source"] == config["source"] and not s["transcribe"] and s["direct_audio"] == config.get("direct_audio", False), "session flags")
         check(status(api, "/v1/live")["active"]["id"] == s["id"], "discovery")
         check(raw(api, "GET", path, auth=False)[0] == 401, "missing auth")
         check(raw(api, "GET", path + "/events", auth=False)[0] == 401, "SSE missing auth")
@@ -173,7 +173,7 @@ def run(args):
         api.request("POST", "/v1/live", wrong, expected=400)
     with ThreadPoolExecutor(max_workers=2) as pool:
         voice = bool(args.speech_sample)
-        with session(api, source="push", seconds=2, transcribe=voice, language=args.speech_language) as path:
+        with session(api, source="push", seconds=2, direct_audio=voice, language=args.speech_language) as path:
             check(raw(api, "POST", path + "/ingest", b"invalid", "text/plain")[0] == 415, "wrong MIME")
             check(raw(api, "POST", path + "/ingest", b"data", auth=False)[0] == 401, "unauthorized push")
             n = 0
@@ -184,7 +184,8 @@ def run(args):
                 check(all(x["generation"] == generation for x in rows), "incorrect connection generation")
                 check(rows[0]["history"] == 0 and rows[1]["reused_tokens"] > 0, "boundary or KV reuse")
                 if voice:
-                    check(any(r["asr"] == "local_whisper" and r["transcript"].strip() for r in rows), "expected speech")
+                    check(all(r["asr"] == "disabled" and "transcript" not in r for r in rows), "no transcript")
+                    check(any(r["audio"] == "direct" and r["direct"] for r in rows), "expected direct audio")
                 check(not status(api, path)["skipped"], "unexpected dropped windows")
                 n = rows[-1]["sequence"]
                 check(not status(api, path + f"?after={n}")["results"], "result cursor")
@@ -199,7 +200,7 @@ def run(args):
         if args.obs:
             with socket.socket() as check_port:
                 check_port.bind(("127.0.0.1", 1935))
-            with session(api, source="obs", seconds=2, transcribe=voice, language=args.speech_language) as path:
+            with session(api, source="obs", seconds=2, direct_audio=voice, language=args.speech_language) as path:
                 time.sleep(0.7)
                 cmd = command(args, "flv", 8, args.speech_sample, voice, "rtmp://127.0.0.1:1935/live/splash")
                 future = pool.submit(sp.run, cmd, check=True, timeout=24, creationflags=getattr(sp, "CREATE_NO_WINDOW", 0))
@@ -224,8 +225,7 @@ if __name__ == "__main__":
     if not 1 <= options.port <= 65535:
         parser.error("Provide a valid local port")
     if options.ffmpeg is None:
-        local = BASE / "dist" / "media-tools" / "ffmpeg.exe"
-        options.ffmpeg = local if local.is_file() else Path(shutil.which("ffmpeg") or "ffmpeg")
+        options.ffmpeg = ffmpeg_path()
     if not options.ffmpeg.is_file():
         parser.error("Provide --ffmpeg or add FFmpeg to PATH")
     run(options)

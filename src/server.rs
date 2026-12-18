@@ -25,6 +25,7 @@ pub struct App {
     responses: Responses,
     videos: Arc<crate::video::Store>,
     live: crate::video::live::Hub,
+    audio: crate::audio::Hub,
 }
 impl App {
     pub fn router(fleet: Arc<Fleet>, key: &str) -> Router {
@@ -39,6 +40,7 @@ impl App {
             responses: Responses::default(),
             videos: crate::video::Store::start(),
             live: crate::video::live::Hub::default(),
+            audio: crate::audio::Hub::default(),
         };
         Router::new().fallback(route).with_state(Arc::new(app))
     }
@@ -72,6 +74,18 @@ fn asset(path: &str) -> Option<Response> {
         "/chat-assets/windows.css" => (
             "text/css; charset=utf-8",
             include_str!("../assets/chat-assets/windows.css"),
+        ),
+        "/chat-assets/audio.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/chat-assets/audio.js"),
+        ),
+        "/chat-assets/audio.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../assets/chat-assets/audio.css"),
+        ),
+        "/chat-assets/audio-worklet.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/chat-assets/audio-worklet.js"),
         ),
         "/chat-assets/live.js" => (
             "text/javascript; charset=utf-8",
@@ -209,6 +223,13 @@ async fn route(
             false,
         );
     }
+    if path == "/v1/audio/live" || path.starts_with("/v1/audio/live/") {
+        let mut response = app.audio.route(path, req, fleet).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     if path == "/v1/live" || path.starts_with("/v1/live/") {
         return app.live.route(path, req, local, fleet, &app.videos).await;
     }
@@ -270,19 +291,6 @@ async fn route(
                 Err(e) => error(400, &e.to_string(), false),
             };
         }
-        if method == Method::GET
-            && let Some(id) = rest.strip_suffix("/transcript")
-            && let Some(data) = app.videos.last_transcript(id)
-        {
-            return (
-                [
-                    (header::CACHE_CONTROL, "no-store"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                Json(data),
-            )
-                .into_response();
-        }
         if method == Method::DELETE && app.videos.remove(rest) {
             return Json(json!({"deleted":true})).into_response();
         }
@@ -305,6 +313,8 @@ async fn route(
             "/status"|"/v1/stats"=>{
                 let mut v=fleet.status();
                 v["live_active"]=json!(app.live.active());
+                v["audio"]=crate::audio::capabilities();
+                v["audio"]["active"]=json!(app.audio.active());
                 v["video_jobs"]=json!({"active":app.videos.active(),"transfers":app.videos.uploading()});
                 Json(v).into_response()
             },
@@ -365,6 +375,13 @@ async fn route(
     if matches!(mode, "release" | "stop") && body != json!({}) {
         return error(400, "This operation takes no arguments", false);
     }
+    if matches!(mode, "load" | "release") && app.audio.active() {
+        return error(
+            409,
+            "End direct audio before unloading or changing models",
+            false,
+        );
+    }
     if matches!(mode, "load" | "release") && app.live.active() {
         return error(
             409,
@@ -419,16 +436,39 @@ async fn route(
             history = Some(previous);
         }
     }
-    let video =
+    if matches!(mode, "release" | "load") {
+        crate::audio::release().await;
+    }
+    let audio = match crate::audio::extract(mode, &mut body).await {
+        Ok(input) => input,
+        Err(e) => return error(400, &e.to_string(), anthropic),
+    };
+    if audio.is_some() {
+        crate::audio::condition(&mut body);
+    }
+    let mut video =
         match crate::video::prepare(&app.videos, fleet, mode, &mut body, index, priority).await {
             Ok(v) => v,
             Err(e) => return error(400, &e.to_string(), anthropic),
         };
+    if audio.is_some() {
+        if video.audio.is_some() {
+            return error(400, "Use one audio source per turn", anthropic);
+        }
+        video.audio = audio;
+    }
+    let audio_report = video
+        .audio
+        .as_ref()
+        .and_then(|v| HeaderValue::from_str(&v.report().to_string()).ok());
     let report = video
         .report
         .as_ref()
         .and_then(|v| HeaderValue::from_str(&v.to_string()).ok());
     let with_report = |mut response: Response| {
+        if let Some(v) = audio_report {
+            response.headers_mut().insert("x-splash-audio", v);
+        }
         if let Some(v) = report {
             response.headers_mut().insert("x-splash-video", v);
         }

@@ -1,6 +1,7 @@
 //! Use NVML rather than cudaMemGetInfo's WDDM allocation budget for display.
 //! Allocated, free and driver-reserved bytes are reported separately.
 use libloading::Library;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -28,7 +29,10 @@ impl Nvml {
         if std::env::var_os("CUDA_VISIBLE_DEVICES").is_some_and(|v| v != "0") {
             return None;
         }
+        #[cfg(windows)]
         let path = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/nvml.dll");
+        #[cfg(not(windows))]
+        let path = "libnvidia-ml.so.1";
         // SAFETY: nvml.h (CUDA 13.5). The handle is opaque and the library is
         // held for the lifetime of the process, including across idle unloads.
         unsafe {

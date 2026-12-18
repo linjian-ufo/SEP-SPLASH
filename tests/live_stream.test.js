@@ -87,5 +87,5 @@ test('live UI never persists source addresses or captured data',()=>{
   assert.match(live,/track\.stop\(\)/);
   assert.match(live,/URL\.revokeObjectURL/);
   assert.match(live,/clearTimeout\(timer\)/);
-  assert.match(live,/\.transcribe\?'Local transcription':'Visuals only'/);
+  assert.match(live,/\.direct_audio\?'Direct audio':'Visuals only'/);
 });

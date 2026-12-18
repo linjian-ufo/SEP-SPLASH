@@ -85,10 +85,23 @@ struct PromptImage {
     }
 };
 
+// A synchronous, borrowed span of Qwen4 input embeddings. Audio has its own
+// one-dimensional time axis. It never goes through the image patch encoder.
+struct PromptAudio {
+    static constexpr int hidden = 2048;
+    static constexpr int max_spans = 64;
+    static constexpr int max_rows = 65536;
+    int token_pos = 0;
+    std::span<const uint16_t> bf16{};
+    int rows() const noexcept { return static_cast<int>(bf16.size() / hidden); }
+    int end() const noexcept { return token_pos + rows(); }
+};
+
 struct Prompt {
     std::span<const int32_t> ids;
     std::span<const PromptImage> images;
     int checkpoint_split = 0;
+    std::span<const PromptAudio> audio{};
 };
 
 enum class ReuseMode : uint8_t {

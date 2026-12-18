@@ -1,7 +1,7 @@
 """Run a repeatable local video benchmark on the selected model.
 
 No model switching, remote requests, media logging, or stored transcripts.
-Example: python -X utf8 tools/benchmark_video.py demo.mp4 --speech zh
+Example: python -X utf8 tools/benchmark_video.py demo.mp4 --direct-audio
 """
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ def idle(api):
 
 def run(args):
     api = LocalVideo(args.port, timeout=1800)
-    opt = {"preset": args.preset, "language": args.speech or "auto",
-           "transcribe": bool(args.speech), "decoder": args.decoder}
+    opt = {"preset": args.preset,
+           "direct_audio": bool(args.direct_audio or args.speech), "decoder": args.decoder}
     if args.fps is not None:
         opt["fps"] = args.fps
     selected = idle(api)["key"]
@@ -66,17 +66,17 @@ def run(args):
             clip = meta["clips"][0]
             if first is None or last["finish"] == "cancelled":
                 raise RuntimeError("No complete text response received.")
-            if last["reused_tokens"] or clip["cached"] or clip["asr_cached"]:
+            if last["reused_tokens"] or clip["cached"] or clip["audio_cached"]:
                 raise RuntimeError("Input reuse detected. This run does not qualify as uncached.")
             row = {"model": selected, "run": step, "seconds": round(clip["duration"], 4),
-                   "preset": args.preset, "decoder": clip["decoder"], "asr": clip["asr"],
+                   "preset": args.preset, "decoder": clip["decoder"], "audio": clip["audio"],
                    "frames": clip["sampled_frames"], "visual_tokens": clip["video_tokens"],
                    "output_tokens": last["generated_tokens"], "finish": last["finish"],
                    "upload_ms": round((uploaded - start) * 1000),
                    "first_ms": round((first - start) * 1000),
                    "end_ms": round((end - start) * 1000)}
             rows.append(row)
-            print(f"Profile {selected} · run {step} · {row['decoder']} · {row['asr']} · "
+            print(f"Profile {selected} · run {step} · {row['decoder']} · {row['audio']} · "
                   f"{row['frames']} frames · {row['visual_tokens']} visual tokens · "
                   f"first text {row['first_ms']} ms · completed in {row['end_ms']} ms", flush=True)
         finally:
@@ -97,9 +97,10 @@ def main():
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--preset", choices=["realtime", "balanced", "detail"], default="realtime")
     p.add_argument("--fps", type=float)
-    p.add_argument("--speech", metavar="LANG", help="Enable local transcription, e.g. zh, en or auto.")
+    p.add_argument("--direct-audio", action="store_true", help="Include acoustic features in the prompt.")
+    p.add_argument("--speech", metavar="LANG", help="Compatibility alias for --direct-audio. LANG is ignored.")
     p.add_argument("--decoder", choices=["auto", "nvdec", "cpu"], default="auto")
-    p.add_argument("--question", default="Summarize the visuals and speech in two sentences. If there is no transcript, describe the visuals only.")
+    p.add_argument("--question", default="Summarize the visuals and speech in two sentences. If there is no speech, describe the visuals only.")
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--tokens", type=int, default=180)
     p.add_argument("--csv", type=Path, help="Write numeric measurements to a new CSV file.")

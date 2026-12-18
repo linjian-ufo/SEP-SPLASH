@@ -56,7 +56,10 @@ struct Config {
     #[serde(default = "realtime")]
     preset: String,
     #[serde(default)]
-    transcribe: bool,
+    #[serde(alias = "transcribe")]
+    direct_audio: bool,
+    #[serde(default)]
+    denoise: crate::audio::Noise,
     #[serde(default = "default_language")]
     language: String,
     #[serde(default)]
@@ -92,8 +95,8 @@ impl Config {
         {
             return Err("Invalid quality preset or language code");
         }
-        if self.transcribe && !super::asr_ready() {
-            return Err("Set up Whisper or turn off local transcription");
+        if self.direct_audio && !crate::audio::installed() {
+            return Err("Install the direct audio adapter or disable audio");
         }
         if self.source == Mode::Pull {
             if !local {
@@ -309,7 +312,7 @@ impl Session {
             .filter(|r| r["sequence"].as_u64().unwrap_or(0) > after)
             .collect::<Vec<_>>();
         json!({"id":self.id,"source":self.config.source,"state":v.phase,"notice":v.notice,
-            "seconds":self.config.seconds,"transcribe":self.config.transcribe,
+            "seconds":self.config.seconds,"direct_audio":self.config.direct_audio,"denoise":self.config.denoise,"transcribe":false,
             "generation":v.generation,"received":v.seq,"skipped":v.dropped,"completed":v.answered,
             "processing":v.processing,"partial":v.partial,"warning":v.warning,"results":results,
             "earliest_result":v.results.front().map(|v|&v["sequence"]),
@@ -624,7 +627,7 @@ impl Hub {
             if req.method() == Method::GET {
                 let hub = self.0.lock().unwrap();
                 return json_response(
-                    json!({"active":hub.upgrade().filter(|s|s.active() && (local || s.config.source==Mode::Push)).map(|s|json!({"id":s.id,"source":s.config.source,"seconds":s.config.seconds,"transcribe":s.config.transcribe})),
+                    json!({"active":hub.upgrade().filter(|s|s.active() && (local || s.config.source==Mode::Push)).map(|s|json!({"id":s.id,"source":s.config.source,"seconds":s.config.seconds,"direct_audio":s.config.direct_audio,"denoise":s.config.denoise,"transcribe":false})),
                     "capture_local":local,"pull_local":local,"obs_local":local,"seconds":[1,2,4],"max_streams":1}),
                 );
             }
@@ -688,7 +691,7 @@ impl Hub {
             }
             let (s, rx) = Session::new(config, index);
             let reply = json_response(
-                json!({"id":s.id,"source":s.config.source,"seconds":s.config.seconds,"model":m.key,"transcribe":s.config.transcribe,
+                json!({"id":s.id,"source":s.config.source,"seconds":s.config.seconds,"model":m.key,"direct_audio":s.config.direct_audio,"denoise":s.config.denoise,"transcribe":false,
                 "ingest":(s.config.source==Mode::Push).then(||format!("/v1/live/{}/ingest",s.id)),
                 "events":format!("/v1/live/{}/events",s.id),
                 "obs":(s.config.source==Mode::Obs).then_some(mux::OBS_URL),"idle_seconds":IDLE.as_secs()}),

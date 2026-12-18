@@ -1,7 +1,7 @@
 """Check ordered local video memory without giving the model earlier colors as text.
 
 Run against a dedicated local server, e.g. python tests/video_continuity.py --port 18089
-Add --speech-sample path.mp4 for an optional check of transcript isolation.
+Add --speech-sample path.mp4 for an optional check of direct audio isolation.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,13 +10,13 @@ import argparse
 import http.client
 import json
 import re
-import shutil
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from client_paths import ffmpeg_path
 from video_timeline import LocalVideo, Commentary
 
 CHAT = "/v1/chat/completions"
@@ -126,21 +126,18 @@ def speech(api, path, language):
         assert clip["info"]["audio"] and clip["info"]["seconds"] >= 4
         history = []
         for i in range(2):
-            msg = user(clip, i, "OK", transcribe=True, language=language)
+            msg = user(clip, i, "OK", direct_audio=True, denoise="off")
             params = msg["content"][0]["video_url"]
             data, _ = api.request("POST", route + "/prepare", params)
-            assert set(data) == {"ready", "prepare_ms", "cached", "asr_cached"}
-            if i == 0:
-                api.request("GET", route + "/transcript", expected=404)
-            else:
-                prior = api.request("GET", route + "/transcript")[0]
-                assert prior["start_seconds"] == 0
+            assert set(data) == {"ready", "prepare_ms", "cached", "audio_cached"}
+            api.request("GET", route + "/transcript", expected=404)
             history.append(msg)
             _, meta = api.request("POST", COUNT, body(history))
-            assert all(c["asr_cached"] and c["cached"] for c in meta["clips"])
-            transcript = api.request("GET", route + "/transcript")[0]
-            assert transcript["start_seconds"] == i*2
-            assert not transcript["text"] or transcript["text"] not in json.dumps(meta, ensure_ascii=False)
+            assert all(c["cached"] and c["asr"] == "disabled" for c in meta["clips"])
+            assert all(c["audio_tokens"] == 0 for c in meta["clips"][:-1])
+            last = meta["clips"][-1]
+            assert last["audio_cached"] and last["audio"] == "direct" and last["audio_tokens"] > 0
+            api.request("GET", route + "/transcript", expected=404)
     finally:
         api.remove(clip)
     api.request("GET", route + "/transcript", expected=404)
@@ -167,10 +164,10 @@ if __name__ == "__main__":
     opts.add_argument("--speech-sample", type=Path)
     opts.add_argument("--speech-language", default="auto", help="Speech language, e.g. en or zh")
     args = opts.parse_args()
-    ff = ROOT / "dist/media-tools/ffmpeg.exe"
+    ff = ffmpeg_path()
     api = LocalVideo(args.port)
     rolling()
     with TemporaryDirectory() as tmp:
-        check(api, ff if ff.exists() else shutil.which("ffmpeg") or "ffmpeg", Path(tmp))
+        check(api, ff, Path(tmp))
         if args.speech_sample:
             speech(api, args.speech_sample, args.speech_language)

@@ -20,7 +20,9 @@ pub fn failure(code: u16, msg: &str, anthropic: bool) -> Value {
     }
 }
 pub fn normalize(mode: &str, body: &mut Value) -> Result<(), &'static str> {
-    let obj = body.as_object_mut().ok_or("The request body must be a JSON object")?;
+    let obj = body
+        .as_object_mut()
+        .ok_or("The request body must be a JSON object")?;
     obj.retain(|_, v| !v.is_null());
     if obj.get("n").is_some_and(|x| x != 1) {
         return Err("Only n=1 is supported");

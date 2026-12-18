@@ -182,6 +182,7 @@
 </style>
 
 <link rel="stylesheet" href="chat-assets/windows.css">
+<link rel="stylesheet" href="chat-assets/audio.css">
 <aside id="sidebar">
   <div class="brand">
     <img src="favicon.ico" alt="">
@@ -248,7 +249,7 @@
 </div>
 <div id="notice" role="alert" hidden></div>
 <div id="video-notice" role="alert" hidden></div>
-<div id="video-drop" hidden>Drop images or videos here</div>
+<div id="video-drop" hidden>Drop images, video or audio here</div>
 <main><div id="chat"></div></main>
 <form id="form">
   <button id="scroll-bottom" type="button" hidden aria-label="Jump to latest message">&#8595; Jump to latest</button>
@@ -265,11 +266,8 @@
       <label>Rate<input type="number" id="video-fps" min="0.01" max="60" step="any" value="2" aria-label="Sampled frames per second" required>fps</label>
       <label title="Prioritize frames at scene changes"><input type="checkbox" id="video-scene" checked>Scene detection</label>
       <label title="Prepare segments during playback and remember recent scenes. Seeking resets memory. Turn off to analyze segments independently."><input type="checkbox" id="video-continuous" checked>Continuous commentary (beta)</label>
-      <label id="speech-label"><input type="checkbox" id="video-speech" checked>Local transcription</label>
-      <select id="video-language" aria-label="Spoken language">
-        <option value="zh">Chinese</option><option value="auto" selected>Auto-detect</option><option value="en">English</option>
-        <option value="ja">Japanese</option><option value="ko">Korean</option><option value="es">Spanish</option>
-      </select>
+      <label id="speech-label"><input type="checkbox" id="video-speech" checked>Direct audio</label>
+      <label>Denoise<select id="video-noise" aria-label="Denoise"><option value="off">Off</option><option value="light">Light</option><option value="strong">Strong</option></select></label>
     </div>
     <textarea id="input" rows="1" placeholder="Ask a question or paste an image…" autofocus></textarea>
   </div>
@@ -289,6 +287,9 @@
       </select>
       <svg class="effort-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
     </label>
+    <button id="open-audio" hidden type="button" title="Live listening" aria-label="Live listening">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 10v4"/></svg><span>Listen</span>
+    </button>
     <button id="open-live" hidden type="button" title="Connect a live stream for commentary" aria-label="Live stream commentary">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M7.7 7.6a6 6 0 0 0 0 8.8m8.6-8.8a6 6 0 0 1 0 8.8M4.9 4.7a10 10 0 0 0 0 14.6M19.1 4.7a10 10 0 0 1 0 14.6"/></svg><span>Live</span>
     </button>
@@ -298,6 +299,7 @@
 
 <script src="chat-assets/video.js"></script>
 <script src="chat-assets/live.js"></script>
+<script src="chat-assets/audio.js"></script>
 <script src="chat-assets/markdown-it-15.0.2.min.js"></script>
 <script src="chat-assets/highlight-11.12.0.min.js"></script>
 <script src="chat-assets/markdown-links.js"></script>
@@ -413,6 +415,7 @@
       pdfsAccepted = modalities.includes('pdf');
       limits = model.limits ?? null;
       VideoUI.configure(model);
+      DirectAudioUI.configure(model);
       attach.hidden = !imagesAccepted && !pdfsAccepted && !VideoUI.enabled();
       attachments = attachments.filter(attachment => takes(attachment.type));
       renderAttachments();
@@ -952,7 +955,7 @@
   // one over its limit stays unread, to be taken off.
   async function addFiles(files) {
     const all = Array.from(files);
-    if (!VideoUI.accepts(all)) return;
+    if (await DirectAudioUI.files(all) || !VideoUI.accepts(all)) return;
     const taken = all.filter(file => takes(VideoUI.typeFor(file)));
     if (!taken.length) return;
     // Readers update stable entries, even if rollback moves them to a new draft.

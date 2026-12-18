@@ -1,6 +1,6 @@
 # SEP-SPLASH
 
-**A native machine-code inference engine optimized exclusively for the NVIDIA GeForce RTX 4090 D 48 GB.**
+**Qwen4-35B-A3B inference on Windows and Linux, with browser and API access from macOS. The machine-code kernels are optimized exclusively for the NVIDIA GeForce RTX 4090 D 48 GB.**
 
 > I made a wish in **GTP 6.3 Astra’s continuous mode**. I wanted an inference engine built specifically for my RTX 4090 D 48 GB, right down to the GPU machine code. It built one for me!
 >
@@ -8,17 +8,35 @@
 >
 > — linjian-ufo
 
-[Live streams](#live-streams) · [Video understanding](#video-understanding) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
+[Platforms](#platforms) · [Live listening](#live-listening) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Build and run](#build-and-run) · [Engine design](#engine-design) · [Licenses](NOTICE.md)
 
-SEP-SPLASH runs Qwen4-35B-A3B on a single GPU under Windows x64. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, video, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
+SEP-SPLASH runs Qwen4-35B-A3B on a single GPU. It combines Splash’s request scheduling and adaptive verification with Seppia’s CUDA inference paths. A Rust service hosts the chat interface and API. The native library handles text, images, video, direct audio, DFlash2 speculative decoding and specialized SM89 kernels in the same process.
+
+## Platforms
+
+| Platform | What runs here | Get started |
+| --- | --- | --- |
+| Windows x64 | CUDA inference, chat, API and Python tools | [Windows setup](#1-build-on-windows) |
+| Linux x86-64 | CUDA inference, chat, API and Python tools | [Linux setup](docs/PLATFORMS.md#build-on-linux) |
+| macOS · Apple silicon or Intel | Browser, microphone, file input, Python tools and API clients connected to a GPU host | [Connect from a Mac](docs/PLATFORMS.md#connect-from-a-mac) |
+
+On a Mac, use a Windows or Linux NVIDIA host for inference. There is no local Metal backend. Linux validation used Ubuntu 24.04 under WSL2. [See the test scope](docs/PLATFORMS.md#validation-scope).
+
+## Live listening
+
+Click **Live listening** in chat and choose a microphone, shared audio, a file or an external stream. Drop an audio-only MP4 to listen to the recording. Choose **Direct audio** on a video or live stream to ask about the picture and soundtrack together.
+
+A separate acoustic adapter feeds continuous features into Qwen4 during prefill. It skips the intermediate transcript. Optional filters help with background noise. For overlapping voices, try speaker focus with a three-second reference. Early preparation can reuse work started during a short pause.
+
+[Install the adapter](docs/AUDIO.md#install-on-the-gpu-host) · [Stream PCM and read events](docs/AUDIO.md#streaming-api) · [Send `input_audio`](docs/AUDIO.md#short-audio-questions) · [Listening results and limitations](docs/AUDIO.md#measured-listening-results)
 
 > **License notice** · Seppia and its derivatives are covered by the [Business Source License 1.1](vendor/seppia/LICENSE). Review its Additional Use Grant before production use. Splash components retain the [Apache License 2.0](LICENSE-Splash).
 
 ## Live streams
 
-Select **Live** in chat to watch a stream with timestamped text commentary and optional local speech recognition. Choose **Share a tab** for a web player, **Stream URL** for HLS, HTTP-FLV or MPEG-TS, or **OBS** for a local RTMP feed. To connect your own application, use **HTTP push** and subscribe to the results with server-sent events. The [Python bridge](tools/live_bridge.py) can also relay RTMP and RTSP playback streams.
+Select **Live** in chat to watch a stream with timestamped text commentary and optional direct audio. Choose **Share a tab** for a web player, **Stream URL** for HLS, HTTP-FLV or MPEG-TS, or **OBS** for a local RTMP feed. To connect your own application, use **HTTP push** and subscribe to the results with server-sent events. The [Python bridge](tools/live_bridge.py) can also relay RTMP and RTSP playback streams.
 
-In two local RTMP tests with speech recognition on an RTX 4090 D 48 GB, the median time to finish a line was **1,288.5 ms** in the first run and **1,315.5 ms** in the second. Each run covered four two-second segments. Timing began when the engine received each complete segment. Allow additional time for collecting the segment and for network and player buffering.
+On an RTX 4090 D 48 GB running Ubuntu under WSL2, a local MPEG-TS stream with direct audio produced its first text in **390.5 ms** and a complete line in **480.5 ms**. These are medians from four two-second windows, measured after each window arrived. Add recording, transport and player buffering for viewer latency. [See the Windows and Linux measurements](docs/COMMENTARY.md#live-video-with-direct-audio).
 
 [Connect a stream](docs/LIVE.md) · [HTTP API](docs/LIVE.md#http-api) · [Commentary latency and test conditions](docs/COMMENTARY.md)
 
@@ -28,11 +46,11 @@ Drag an MP4, MOV, MKV or WebM file into chat. Ask about a time range or compare 
 
 [How continuous commentary works](docs/VIDEO.md#continuous-commentary) · [Compare both modes](docs/COMMENTARY.md#recorded-playback)
 
-**400.6 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. Measure video sampling, transcription and end-to-end latency separately.
+**400.6 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. The screenshot predates direct audio. The displayed speed measures text generation only.
 
 ![SEP-SPLASH video analysis of a reading playlist, showing 400.6 tok/s below the answer](media/sep-video-understanding.png)
 
-[Set up FFmpeg and local transcription](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
+[Set up FFmpeg and direct audio](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
 
 ## Python code completion benchmark
 
@@ -50,6 +68,8 @@ The recording shows two runs of the same Python task. Complete `has_close_elemen
 The original recording uses the Chinese interface. This release includes an English interface. The video shows a 512K context window with vision and DFlash2 enabled. The prompt itself is short and text-only. These are individual readings for one task. Speed varies with the prompt, reasoning effort, model format, context length and GPU load.
 
 ## Build and run
+
+For Linux, follow the [native build instructions](docs/PLATFORMS.md#build-on-linux). For macOS, follow the [client setup](docs/PLATFORMS.md#connect-from-a-mac). The PowerShell steps below are for a Windows GPU host.
 
 ### 1. Build on Windows
 
@@ -87,7 +107,7 @@ Supply your own GGUF weights, compatible DFlash2 draft and vision projector. Edi
 
 The `key` field is a short model selector. The draft directory must contain `config.json` and `model.safetensors`. Set `draft` or `vision` to `null` to omit that feature. The automatic memory estimates and vocabulary screening depend on matching the [bundled profiles](config/models.example.json). Custom paths use conservative defaults. Use `--prefill-chunk` to set a batch size explicitly.
 
-For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup, codecs and optional offline speech recognition. Rebuild the application and native library together when upgrading.
+For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup and codecs. For sound, install the [direct audio adapter](docs/AUDIO.md#install-on-the-gpu-host). Rebuild the application and native library together when upgrading.
 
 ### 3. Create a local API key and start the engine
 
@@ -106,9 +126,9 @@ if (-not (Test-Path -LiteralPath $keyFile)) {
 .\dist\splash.exe serve --model 8 --host 127.0.0.1 --max-context 512K
 ```
 
-The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
+The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images, audio or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
 
-The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images, video tokens, transcripts and generated output. Available memory depends on your model and other applications.
+The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images, video tokens, acoustic features and generated output. Available memory depends on your model and other applications.
 
 ### 4. Test the API
 

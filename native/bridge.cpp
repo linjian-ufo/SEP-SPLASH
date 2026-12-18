@@ -1,5 +1,6 @@
-// In-process C ABI boundary. Only the Rust worker owns a model. No HTTP server in this DLL.
+// In-process C ABI boundary. Only the Rust worker owns a model. No HTTP server in this library.
 // Native tokenization, parsing and protocol codecs are from Seppia (see vendor/seppia/LICENSE).
+#include "splash_export.h"
 #include "seppia/engine.h"
 #include "cli/sampling_defaults.h"
 #include "core/log.h"
@@ -106,7 +107,7 @@ struct Runtime {
         return j;
     }
     void execute(std::string_view mode, const Json& body, Api api, Output& out,
-                 std::span<const VideoPair> video) {
+                 std::span<const VideoPair> video, PromptAudio audio, std::span<const uint32_t> turns) {
         if (mode == "stats") { out.reply(stats()); return; }
         if (mode == "tokenize") {
             const std::string input = body.at(body.contains("content") ? "content" : "text").get<std::string>();
@@ -127,6 +128,54 @@ struct Runtime {
         media.video = video;
         auto req=parse_request(translated.is_null()?body:translated,fmt,cap,defaults,media,
                                {.structured_outputs=true,.check_room=!count && mode!="template" && !raw});
+        // Each span belongs to one trailing user turn. Empty spans preserve
+        // alignment through silent windows. Only trusted FFI sizes are used.
+        std::vector<PromptAudio> spans;
+        if (!audio.bf16.empty()) {
+            if (raw || audio.bf16.size() % PromptAudio::hidden || audio.rows() > PromptAudio::max_rows ||
+                turns.size() > PromptAudio::max_spans)
+                throw BadRequest("Invalid direct audio request", "messages");
+            const auto prefix = fmt.tokenizer().encode("<|im_start|>user", true);
+            const auto br = fmt.tokenizer().encode("\n", true);
+            auto& ids = req.prompt_ids;
+            const size_t count_turns = turns.empty() ? 1 : turns.size();
+            if (prefix.empty() || br.size() != 1 || ids.size() + audio.rows() + count_turns >= static_cast<size_t>(cap))
+                throw BadRequest("Direct audio exceeds the context limit", "messages");
+            std::vector<size_t> pos(count_turns);
+            auto last = ids.end();
+            for (size_t i = count_turns; i > 0; --i) {
+                auto it = std::find_end(ids.begin(), last, prefix.begin(), prefix.end());
+                if (it == last)
+                    throw BadRequest("Direct audio needs matching Qwen4 user messages", "messages");
+                pos[i-1] = static_cast<size_t>(it - ids.begin()) + prefix.size();
+                last = it;
+            }
+            size_t offset = 0, delta = 0;
+            for (size_t i = 0; i < count_turns; ++i) {
+                const int rows = turns.empty() ? audio.rows() : static_cast<int>(turns[i]);
+                if (!rows) continue;
+                if (rows < 0 || offset + rows > static_cast<size_t>(audio.rows()))
+                    throw BadRequest("Invalid per-turn audio size", "messages");
+                const auto start = static_cast<int>(pos[i] + delta);
+                const auto values = audio.bf16.subspan(offset * PromptAudio::hidden, rows * PromptAudio::hidden);
+                const auto bytes = std::span<const uint8_t>(
+                    reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
+                const auto identity = image::hash_pixels(PromptAudio::hidden, rows, bytes) ^
+                                      uint64_t{0x415544494f563031};
+                ids.insert(ids.begin() + start, rows + 1, br.front());
+                for (int j = 0; j < rows; ++j) ids[start+1+j] = image::token_id(identity, j);
+                for (auto& im : req.images) {
+                    if (im.token_pos >= start) im.token_pos += rows + 1;
+                }
+                spans.push_back({start+1, values});
+                offset += rows;
+                delta += rows + 1;
+            }
+            if (offset != static_cast<size_t>(audio.rows()))
+                throw BadRequest("Unassigned audio features", "messages");
+            req.checkpoint_split = 0;
+            req.max_new_tokens = std::min(req.max_new_tokens, cap - static_cast<int>(ids.size()));
+        }
         if (mode=="template" || count) {
             Json detail={{"input_tokens",req.prompt_ids.size()}};
             size_t visual=0;
@@ -139,6 +188,11 @@ struct Runtime {
             if (!video.empty()) {
                 detail["video_groups"]=video.size();
                 detail["video_tokens"]=visual;
+            }
+            if (audio.rows()) {
+                detail["audio_tokens"] = audio.rows();
+                if (mode=="template") for (const auto& row : spans)
+                    std::fill_n(req.prompt_ids.begin() + row.token_pos, row.rows(), 248076);
             }
             if(mode=="template") detail["prompt"]=fmt.decode(req.prompt_ids);
             out.reply(detail);
@@ -188,7 +242,7 @@ struct Runtime {
             return !out.abort->load(std::memory_order_relaxed) && !parser.finished();
         };
         parser_stop.reset();
-        const GenerateStats st=engine->generate(Prompt{req.prompt_ids,req.images,req.checkpoint_split},
+        const GenerateStats st=engine->generate(Prompt{req.prompt_ids,req.images,req.checkpoint_split,spans},
             req.max_new_tokens,req.sampling,stops,on_tokens,CancelToken{out.abort});
         if (out.abort->load()) return;
         const bool parser_completed = parser.finished();
@@ -201,17 +255,16 @@ struct Runtime {
     }
 };
 }
-#define EXPORT extern "C" __declspec(dllexport)
 static_assert(sizeof(seppia::SplashFit)==64 && sizeof(seppia::SplashRound)==216);
-EXPORT int splash_abi() noexcept {return 5;}
-EXPORT void splash_bind(void* context, seppia::SplashObserve observe, const seppia::SplashFit* fit) noexcept {
+SPLASH_EXPORT int splash_abi() noexcept {return 7;}
+SPLASH_EXPORT void splash_bind(void* context, seppia::SplashObserve observe, const seppia::SplashFit* fit) noexcept {
     seppia::splash_budget = {observe, context, *fit};
 }
-EXPORT Flag* splash_flag() noexcept {return new(std::nothrow) Flag(false);}
-EXPORT void splash_abort(Flag* flag) noexcept {flag->store(true,std::memory_order_relaxed);}
-EXPORT void splash_free_flag(Flag* flag) noexcept {delete flag;}
-EXPORT void splash_close(Runtime* rt) noexcept {seppia::splash_budget={};delete rt;seppia::ada89::close();}
-EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* arg) noexcept {
+SPLASH_EXPORT Flag* splash_flag() noexcept {return new(std::nothrow) Flag(false);}
+SPLASH_EXPORT void splash_abort(Flag* flag) noexcept {flag->store(true,std::memory_order_relaxed);}
+SPLASH_EXPORT void splash_free_flag(Flag* flag) noexcept {delete flag;}
+SPLASH_EXPORT void splash_close(Runtime* rt) noexcept {seppia::splash_budget={};delete rt;seppia::ada89::close();}
+SPLASH_EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* arg) noexcept {
     Output out(arg,cb,nullptr);
     try {
         static const bool initialized=[](){log::init(log::Level::info);return true;}();
@@ -256,16 +309,20 @@ EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* arg) noe
       catch (...) {out.error(Api::chat_completions,500,"CUDA initialization failed");}
     return nullptr;
 }
-EXPORT void splash_run(Runtime* rt, const char* mode_c, const char* raw, size_t len,
+SPLASH_EXPORT void splash_run(Runtime* rt, const char* mode_c, const char* raw, size_t len,
                        Flag* flag, Send cb, void* arg, const seppia::serve::VideoPair* pairs,
-                       size_t pair_count) noexcept {
+                       size_t pair_count, const uint16_t* audio, size_t audio_rows, const uint32_t* turns, size_t turn_count) noexcept {
     Output out(arg,cb,flag);
     const std::string_view mode(mode_c);
     const Api api=(mode=="messages" || mode=="messages_count")?Api::anthropic_messages:
                   (mode=="responses" || mode=="responses_count")?Api::openai_responses:Api::chat_completions;
     try {
         if(pair_count>1024 || (pair_count && !pairs)) throw BadRequest("invalid video pair count","messages");
-        rt->execute(mode,Json::parse(raw,raw+len),api,out,{pairs,pair_count});
+        if (audio_rows > PromptAudio::max_rows || (audio_rows && !audio) ||
+            turn_count > PromptAudio::max_spans || (turn_count && (!turns || !audio_rows)))
+            throw BadRequest("Invalid audio row count","messages");
+        rt->execute(mode,Json::parse(raw,raw+len),api,out,{pairs,pair_count},
+                    {0, {audio, audio_rows * PromptAudio::hidden}}, {turns, turn_count});
     } catch (const BadRequest& e) {out.error(api,e.status,e.what());}
       catch (const text::ChatError& e) {out.error(api,400,e.what());}
       catch (const text::GrammarError& e) {out.error(api,400,e.what());}

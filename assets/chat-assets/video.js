@@ -1,14 +1,14 @@
 // Page-only media handles. The chat retains text across reloads, never files,
-// blob URLs, server IDs, or ASR output. Uploaded videos expire on the server.
+// blob URLs, server IDs, or acoustic features. Uploaded videos expire on the server.
 const VideoUI = (() => {
   'use strict';
   const byId = id => document.getElementById(id);
   const panel = byId('video-options'), preset = byId('video-preset');
   const fps = byId('video-fps'), scene = byId('video-scene');
-  const speech = byId('video-speech'), language = byId('video-language');
+  const speech = byId('video-speech'), noise = byId('video-noise');
   const drop = byId('video-drop'), notice = byId('video-notice');
   const files = new Map();
-  let enabled = false, localASR = false, warningTimer, queue = Promise.resolve();
+  let enabled = false, directAudio = false, warningTimer, queue = Promise.resolve();
 
   const isVideo = a => Boolean(a?.type?.startsWith('video/'));
   const typeFor = file => isVideo(file) ? file.type :
@@ -31,14 +31,14 @@ const VideoUI = (() => {
     return duration + ' · ' + width + ' × ' + height + (audio ? ' · Audio' : ' · No audio');
   };
   function settings(){
-    language.disabled = !speech.checked || speech.disabled;
+    noise.disabled = !speech.checked || speech.disabled;
     fps.setCustomValidity(fps.value && fps.validity.rangeOverflow === false &&
       fps.validity.rangeUnderflow === false ? '' : 'Enter a sample rate from 0.01 to 60 fps');
   }
   function configure(model) {
     enabled = model.input_modalities.includes('video');
     byId('open-live').hidden = !enabled || !model.video?.live;
-    localASR = enabled && Boolean(model.video?.local_asr);
+    directAudio = enabled && Boolean(model.video?.direct_audio);
     const label = enabled ? 'Add images or videos' : 'Add image';
     attach.title = label;
     attach.setAttribute('aria-label', label);
@@ -51,16 +51,16 @@ const VideoUI = (() => {
     const videos = attachments.filter(isVideo);
     panel.hidden = !videos.length;
     document.body.classList.toggle('has-video', !panel.hidden);
-    speech.disabled = !localASR || !videos.some(v => !v.meta || v.meta.info.audio);
-    byId('speech-label').title = !localASR ? 'Install Whisper and a local speech model to transcribe audio' : speech.disabled ? 'No audio track' : 'Transcribe audio on this computer';
+    speech.disabled = !directAudio || !videos.some(v => !v.meta || v.meta.info.audio);
+    byId('speech-label').title = !directAudio ? 'Install qwen4-direct-audio.bin before listening.' : speech.disabled ? 'No audio track was shared. Choose the source again and enable audio.' : 'Short audio windows reach the model without a transcript.';
     // Hidden inputs must not block subsequent text-only submissions.
     fps.disabled = panel.hidden;
     settings();
   }
   function makePart(a) {
     return {type:'video_url',video_url:{url:a.url,preset:preset.value,fps:Number(fps.value),
-      scene_detection:scene.checked,transcribe:speech.checked && !speech.disabled,
-      language:language.value,
+      scene_detection:scene.checked,direct_audio:speech.checked && !speech.disabled,
+      denoise:noise.value,
       ...(a.from ? {start_seconds:Number(a.from)} : {}),
       ...(a.to ? {end_seconds:Number(a.to)} : {})}};
 
@@ -179,39 +179,6 @@ const VideoUI = (() => {
     validate();
     return details;
   }
-  // Display the local recognizer's timestamped words separately from the model.
-  // Never persist them with the message or show another window's cached text.
-  async function transcript(item, options, start, duration, signal) {
-    if (!item?.meta || item.closed) return null;
-    try {
-      const r = await fetch('v1/videos/' + item.meta.id + '/transcript',
-        {headers:authorization(),cache:'no-store',signal});
-      if (!r.ok) return null;
-      const data = await r.json();
-      if (item.closed || data.language !== options.language || data.realtime !== (options.preset === 'realtime') ||
-          Math.abs(start-data.start_seconds) > 0.0001 || Math.abs(duration-data.duration) > 0.0001) return null;
-      return data.text.trim() || 'No speech detected in this segment';
-    } catch {return null;}
-  }
-  function readout(parent, text, title = 'Show local transcript') {
-    const trigger = document.createElement('button');
-    const quote = document.createElement('div');
-    trigger.type = 'button';
-    trigger.className = 'asr-toggle';
-    trigger.textContent = title;
-    trigger.setAttribute('aria-expanded','false');
-    quote.hidden = true;
-    quote.className = 'asr-text';
-    quote.textContent = text + '\nAutomatic transcripts can contain errors. Check the recording for exact wording.';
-    trigger.addEventListener('click', () => {
-      quote.hidden = !quote.hidden;
-      trigger.textContent = quote.hidden ? title : 'Hide transcript';
-      trigger.setAttribute('aria-expanded',String(!quote.hidden));
-    });
-    parent.append(trigger,quote);
-  }
-  // A commentary window is committed only on [DONE]. Decoding operates on
-  // byte chunks, including UTF-8 characters split across multiple reads.
   async function commentaryStream(response, onText) {
     if (!response.ok) await jsonChecked(response);
     if (!response.body) throw new Error('No commentary stream received');
@@ -300,7 +267,7 @@ const VideoUI = (() => {
       }
       preview.pause();
       const options = makePart(item).video_url;
-      options.transcribe = options.transcribe && item.meta.info.audio;
+      options.direct_audio = options.direct_audio && item.meta.info.audio;
       const modal = document.createElement('dialog');
       modal.className = 'live-dialog';
       modal.setAttribute('aria-labelledby','live-title');
@@ -315,7 +282,7 @@ const VideoUI = (() => {
       const continuous = byId('video-continuous').checked;
       modal.querySelector('.live-settings').textContent = [
         continuous ? 'Continuous commentary · every 2 s' : span + ' s per segment', preset.selectedOptions[0].textContent + ' ' + options.fps + ' fps',
-        options.transcribe ? 'Local transcription' : 'Visuals only', 'Reasoning off', 'Muted by default',
+        options.direct_audio ? 'Direct audio' : 'Visuals only', 'Reasoning off', 'Muted by default',
         requestedEnd > limit + 0.1 ? 'Preview limited to the first ' + Math.round(limit) + ' s' : '',
         continuous ? 'Segments are prepared during playback. Timing starts at the end of each segment. Seeking resets memory.' : '',
         'Results stay in this window'
@@ -368,7 +335,7 @@ const VideoUI = (() => {
       };
       modal.querySelector('button').addEventListener('click', () => modal.close());
       modal.addEventListener('close', close, {once:true});
-      const row = (label, text, words) => {
+      const row = (label, text) => {
         const pinned = follow;
         const line = document.createElement('li');
         const meta = document.createElement('span');
@@ -376,7 +343,6 @@ const VideoUI = (() => {
         const answer = document.createElement('p');
         answer.textContent = text;
         line.append(meta,answer);
-        if (words) readout(line, words);
         feed.append(line);
         if (feed.childElementCount > 120) feed.firstElementChild.remove();
         if (pinned) {
@@ -392,7 +358,7 @@ const VideoUI = (() => {
         const job = prepared?.job || new AbortController();
         busy = job;
         const part = {type:'video_url',video_url:media(a,b)};
-        const query = options.transcribe ?
+        const query = options.direct_audio ?
           'Use two short lines. Describe visible changes on the first line. Summarize audible speech on the second. Say when speech is unclear and do not fill in missing words.' :
           'Describe the main scene and any visible changes in one short sentence.';
         const label = format(a) + '–' + format(b) + ' s';
@@ -407,7 +373,7 @@ const VideoUI = (() => {
         try {
           const prepMs = prepared ? await prepared.ready : 0;
           if (stale()) return;
-          // Slow transcriptions can exhaust the next playback interval.
+          // Slow media preparation can exhaust the next playback interval.
           // Start the new window only after its own playback has begun, and
           // only when overlap is necessary. Keep lighter requests serialized.
           const availableMs = 1000*(boundary(cursor)-cursor)/Math.max(player.playbackRate,0.1);
@@ -436,18 +402,13 @@ const VideoUI = (() => {
             entry.meta.textContent = stats.join(' · ');
             entry.meta.title = 'Timing starts after the segment ends. Media can be prepared during playback. Reused ' + result.reused + ' context tokens.';
             item.uploaded = Date.now();
-            if (options.transcribe) {
-              const words = await transcript(item,options,a,b-a,job.signal);
-              if (!stale() && words) readout(entry.line,words);
-            }
             if (follow && !stale()) feed.scrollTop = feed.scrollHeight;
           } else {
             const data = await jsonChecked(response);
             if (stale()) return;
             item.uploaded = Date.now();
             const elapsed = ((performance.now()-started)/1000).toFixed(2);
-            const words = options.transcribe ? await transcript(item,options,a,b-a,job.signal) : null;
-            if (!stale()) row(label + ' · took ' + elapsed + ' s', data.choices[0].message.content || 'No text returned', words);
+            if (!stale()) row(label + ' · took ' + elapsed + ' s', data.choices[0].message.content || 'No text returned');
           }
         } catch (e) {
           entry?.line.remove();
@@ -599,19 +560,8 @@ const VideoUI = (() => {
         c.sampled_frames+' frames', Number(c.fps.toFixed(2))+' fps',c.width+'×'+c.height,
         c.scene_changes ? c.scene_changes+' scene changes' : '',
         c.video_tokens.toLocaleString()+' visual tokens',
-        c.asr === 'local_whisper' ? 'Local transcription' : c.asr === 'silent' ? 'No speech detected' : ''
+        c.audio === 'direct' ? 'Listen · ' + c.audio_tokens + ' audio tokens' : c.audio === 'unclear' ? 'Unclear sound' : ''
       ].filter(Boolean).join(' · ')).join('\n'));
-      const target = box.querySelector('.video-report');
-      const inputs = parts(messages);
-      data.clips.forEach((c,i) => {
-        const opt = inputs[i]?.video_url;
-        if (c.asr !== 'local_whisper' || !opt) return;
-        const item = files.get(opt.url);
-        transcript(item, opt, c.start_seconds, c.duration, item?.abort.signal).then(words => {
-          if (words && target?.isConnected) readout(target,words,
-            data.clips.length === 1 ? 'Show local transcript' : 'Show transcript for video ' + (i+1));
-        });
-      });
     } catch { status(box,'Video processed'); }
   }
   function accepts(filesSelected) {
@@ -652,8 +602,8 @@ const VideoUI = (() => {
     if (!e.persisted) for (const a of new Set([...files.values(),...attachments])) release(a);
   });
   return {isVideo,typeFor,parts,stored,configure,panelState,makePart,release,prune,upload,renew,card,
-    openExternal(dialog) {
-      if (live || controller || changingModel || !enabled) {
+    openExternal(dialog, audioOnly=false) {
+      if (live || controller || changingModel || (!enabled && !audioOnly)) {
         warn('Wait for the current task to finish before starting a live stream.');
         return false;
       }
@@ -661,5 +611,5 @@ const VideoUI = (() => {
       dialog.addEventListener('close', () => {if (live === dialog) live = null;}, {once:true});
       return true;
     },
-    status,report,accepts,find:url=>files.get(url),enabled:()=>enabled,asr:()=>localASR};
+    status,report,accepts,find:url=>files.get(url),enabled:()=>enabled,audio:()=>directAudio};
 })();

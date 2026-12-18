@@ -25,8 +25,9 @@ pub const OBS_URL: &str = "rtmp://127.0.0.1:1935/live/splash";
 
 fn spawn(obs: bool, software: bool) -> Result<tokio::process::Child> {
     let mut c = Command::new(tools::tool("ffmpeg").context("FFmpeg is unavailable")?);
-    c.creation_flags(0x08000000)
-        .kill_on_drop(true)
+    #[cfg(windows)]
+    c.creation_flags(0x08000000);
+    c.kill_on_drop(true)
         .stdin(if obs { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

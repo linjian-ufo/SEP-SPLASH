@@ -185,7 +185,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
     if (static_cast<std::size_t>(start) < n) {
         const int min_split = std::max(min_park_tokens_, kv::k_seal_sink_tokens);
         const int split = prompt.checkpoint_split;
-        bool use_split = split > 0 && static_cast<std::size_t>(split) < n && split >= min_split;
+        bool use_split = prompt.audio.empty() && split > 0 && static_cast<std::size_t>(split) < n && split >= min_split;
         if (use_split) {
             for (const PromptImage& img : prompt.images) {
                 if (img.token_pos >= split) {
@@ -230,6 +230,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
             .start_pos = start,
             .record_taps = record_taps,
             .cancel = cancel,
+            .audio = prompt.audio,
         };
         const models::PrefillResult pre = runtime_.prefill(req, drafter_);
         if (pre.cancelled) {

@@ -4,12 +4,13 @@ use super::{
     Cancel, Clip, Info, Options,
     plan::{self, Plan},
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
+#[cfg(windows)]
+use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::{
     env, fs,
     io::{self, Read},
-    os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
     thread,
@@ -21,9 +22,9 @@ const TOOL_TIME: u64 = 25;
 
 pub fn tool(name: &str) -> Option<PathBuf> {
     // No implicit working-directory search on Windows.
-    let file = format!("{name}.exe");
+    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     let base = crate::config::home().ok()?.join("media-tools");
-    [base.join(&file), base.join("whisper").join(&file)]
+    [base.join(&file)]
         .into_iter()
         .chain(
             env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -32,32 +33,19 @@ pub fn tool(name: &str) -> Option<PathBuf> {
         )
         .find(|p| p.is_file())
 }
-pub fn speech_model() -> Option<PathBuf> {
-    let dir = crate::config::home().ok()?.join("media-tools");
-    if let Some(m) = env::var_os("SPLASH_WHISPER_MODEL") {
-        let path = PathBuf::from(m);
-        return (path.is_absolute() && path.is_file()).then_some(path);
-    }
-    ["ggml-small.bin", "ggml-base.bin", "ggml-large-v3-turbo.bin"]
-        .iter()
-        .map(|p| dir.join(p))
-        .find(|p| p.is_file())
-}
-pub fn asr_ready() -> bool {
-    tool("whisper-cli").is_some() && speech_model().is_some()
-}
 pub fn ready() -> bool {
     tool("ffprobe").is_some() && tool("ffmpeg").is_some()
 }
 
 fn command(exe: &str) -> Result<Command> {
     let mut c = Command::new(
-        tool(exe).with_context(|| format!("Cannot find {exe}.exe. Check media-tools or PATH."))?,
+        tool(exe).with_context(|| format!("Cannot find {exe}. Check media-tools or PATH."))?,
     );
     c.stdin(Stdio::null())
         .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .creation_flags(0x08000000);
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    c.creation_flags(0x08000000);
     // A user-configured FFREPORT can capture sensitive metadata.
     c.env_remove("FFREPORT");
     Ok(c)
@@ -120,17 +108,22 @@ fn pipe<T: Send>(
                     break Err(anyhow!("A local media tool could not process this stream"));
                 }
                 Ok(None) => {
-                    // Wake immediately when the child finishes, including short
-                    // FFmpeg calls. Keep the same bounded cancellation poll.
-                    // SAFETY: child owns a valid process handle for this entire wait.
-                    let status = unsafe {
-                        windows_sys::Win32::System::Threading::WaitForSingleObject(
-                            child.as_raw_handle(),
-                            25,
-                        )
-                    };
-                    if status == windows_sys::Win32::Foundation::WAIT_FAILED {
-                        break Err(io::Error::last_os_error().into());
+                    #[cfg(not(windows))]
+                    thread::sleep(Duration::from_millis(5));
+                    #[cfg(windows)]
+                    {
+                        // Wake immediately when the child finishes, including short
+                        // FFmpeg calls. Keep the same bounded cancellation poll.
+                        // SAFETY: child owns a valid process handle for this entire wait.
+                        let status = unsafe {
+                            windows_sys::Win32::System::Threading::WaitForSingleObject(
+                                child.as_raw_handle(),
+                                25,
+                            )
+                        };
+                        if status == windows_sys::Win32::Foundation::WAIT_FAILED {
+                            break Err(io::Error::last_os_error().into());
+                        }
                     }
                 }
                 Err(e) => break Err(e.into()),
@@ -521,127 +514,43 @@ pub fn preview(file: &Path, stop: &Cancel) -> Result<Vec<u8>> {
     Ok(fs::read(out)?)
 }
 
-// Never send speech to an external service. Whisper runs in a separate,
-// bounded CPU process and releases its model on exit, leaving VRAM for Qwen.
-pub fn transcribe(
-    file: &Path,
-    info: &Info,
-    lang: &str,
-    fast: bool,
-    stop: &Cancel,
-) -> Result<String> {
-    let dir = tempfile::tempdir()?;
-    let wav = dir.path().join("voice.wav");
-    let mut c = ffmpeg()?;
-    if info.offset > 0. {
-        c.arg("-ss").arg(format!("{:.6}", info.offset));
-    }
-    c.arg("-i")
-        .arg(file)
-        .args([
-            "-map",
-            "0:a:0",
-            "-t",
-            &format!("{:.3}", info.seconds),
-            "-vn",
-            "-sn",
-            "-dn",
-            "-map_metadata",
-            "-1",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-        ])
-        .arg(&wav);
-    pipe(c, stop, (info.seconds * 0.25 + 45.) as u64, discard)
-        .context("Failed to extract the audio track")?;
-    let mut input = fs::File::open(&wav)?;
-    use std::io::Seek;
-    input.seek(io::SeekFrom::Start(80))?;
-    let mut chunk = [0u8; 3200];
-    let mut speech = false;
-    loop {
-        let n = input.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        let power: u64 = chunk[..n]
-            .chunks_exact(2)
-            .map(|bytes| {
-                let amp = i16::from_le_bytes([bytes[0], bytes[1]]) as i64;
-                (amp * amp) as u64
-            })
-            .sum();
-        if power > n as u64 * 32 * 32 / 2 {
-            speech = true;
-            break;
-        }
-    }
-    drop(input);
-    if !speech {
-        return Ok(String::new());
-    }
-    let mut w = command("whisper-cli")?;
-    let model = speech_model().context("Local Whisper model not found")?;
-    // A full 30 s Whisper encoder pass and repeated temperature retries
-    // dominate 2 s chunks. Trim only short realtime clips, with padding.
-    let beam = if fast { "1" } else { "3" };
-    if fast {
-        w.arg("-nf");
-        if info.seconds < 23. {
-            let audio_ctx = ((info.seconds * 50.).ceil() as usize + 144).div_ceil(64) * 64;
-            w.arg("-ac").arg(audio_ctx.to_string());
-        }
-    }
-    w.arg("-m")
-        .arg(model)
-        .arg("-f")
-        .arg(&wav)
-        .args([
-            "-l", lang, "-t", "8", "-ng", "-np", "-fa", "-bs", beam, "-bo", beam, "-oj", "-of",
-        ])
-        .arg(dir.path().join("speech"));
-    pipe(
-        w,
-        stop,
-        (120. + info.seconds * 2.5).min(7200.) as u64,
-        discard,
-    )
-    .context("Local Whisper transcription failed. Check the model or turn off transcription.")?;
-    let path = dir.path().join("speech.json");
+// Demux only the selected track. No text recognizer is launched and no WAV
+// is written. The caller breaks long files into bounded, consecutive windows.
+pub fn pcm(file: &Path, info: &Info, stop: &Cancel) -> Result<Vec<i16>> {
     ensure!(
-        fs::metadata(&path)?.len() <= 8 << 20,
-        "Transcript exceeds the size limit"
+        info.seconds > 0. && info.seconds <= 30.,
+        "Direct audio window must be at most 30 seconds"
     );
-    let data: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let mut text = String::new();
-    for seg in data["transcription"]
-        .as_array()
-        .context("Unexpected Whisper output format")?
-    {
-        let t = seg["text"].as_str().unwrap_or("").trim();
-        if t.is_empty() || t == "[BLANK_AUDIO]" || t == "[silence]" {
-            continue;
-        }
-        let start = seg["offsets"]["from"].as_u64().unwrap_or(0);
-        let end = seg["offsets"]["to"].as_u64().unwrap_or(0);
-        let clean = t
-            .replace("<|", "＜|")
-            .replace("|>", "|＞")
-            .replace(['\r', '\n'], " ");
-        text.push_str(&format!(
-            "[{:.1}s–{:.1}s] {clean}\n",
-            info.offset + (start as f64 / 1000.).min(info.seconds),
-            info.offset + (end as f64 / 1000.).min(info.seconds)
-        ));
-        if text.len() > 512 * 1024 {
-            bail!("Transcript too long. Split the video into shorter clips.")
-        }
+    let mut cmd = ffmpeg()?;
+    if info.offset > 0. {
+        cmd.arg("-ss").arg(format!("{:.6}", info.offset));
     }
-    Ok(text)
+    cmd.arg("-i").arg(file).args([
+        "-map",
+        "0:a:0",
+        "-t",
+        &format!("{:.6}", info.seconds),
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]);
+    pipe(cmd, stop, 30, |stream| {
+        let mut bytes = Vec::new();
+        stream.take(960002).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= 960000 && bytes.len() % 2 == 0,
+            "Malformed or oversized audio window"
+        );
+        Ok(bytes
+            .chunks_exact(2)
+            .map(|s| i16::from_le_bytes([s[0], s[1]]))
+            .collect())
+    })
 }

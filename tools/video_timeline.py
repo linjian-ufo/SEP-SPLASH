@@ -1,26 +1,25 @@
 """Local, timestamped video Q&A. Upload once, seek the original in windows.
 
-Example: python tools/video_timeline.py demo.mp4 --window 2 --continuous --pace --speech auto
-No service is started, no model is switched and no files are sent off-machine.
+Example: python tools/video_timeline.py demo.mp4 --window 2 --continuous --pace --direct-audio
+Uses a loopback endpoint. With SSH forwarding, the selected host receives the media.
 """
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
-import os
 import sys
 import time
 from pathlib import Path
+
+from client_paths import key_file
 
 
 class LocalVideo:
     def __init__(self, port: int, timeout: float = 600):
         self.port = port
         self.timeout = timeout
-        override = os.environ.get("SPLASH_API_KEY_FILE")
-        key = Path(override) if override else Path(os.environ["APPDATA"]) / "SEP-SPLASH" / "api-key.txt"
-        self._auth = {"Authorization": "Bearer " + key.read_text("utf-8-sig").strip()}
+        self._auth = {"Authorization": "Bearer " + key_file().read_text("utf-8-sig").strip()}
 
     def request(self, method, route, data=None, *, on_text=None, expected=200):
         # Deliberately use the loopback socket without a proxy or redirect.
@@ -44,7 +43,10 @@ class LocalVideo:
                 raise RuntimeError(f"HTTP {reply.status} " + reply.read(384).decode("utf-8", "replace"))
             report = json.loads(reply.getheader("X-Splash-Video") or "{}")
             if on_text is None:
-                return json.loads(reply.read()), report
+                raw = reply.read()
+                if reply.status == 404 and not raw:
+                    return None, report
+                return json.loads(raw), report
             answer = []
             for line in reply:
                 if not line.startswith(b"data: "):
@@ -115,7 +117,10 @@ def timeline():
     p.add_argument("--continuous", action="store_true",
                    help="Carry recent visual context across short windows. Add --pace to pre-read during playback.")
     p.add_argument("--pace", action="store_true", help="Simulate the time a live source needs to collect each window.")
-    p.add_argument("--speech", metavar="LANG", help="Offline ASR language, such as zh, en or auto.")
+    p.add_argument("--direct-audio", action="store_true", help="Send sound to the model as acoustic features.")
+    p.add_argument("--denoise", choices=("off", "light", "strong"), default="off",
+                   help="Filter speech while preserving the original sound for acoustic events.")
+    p.add_argument("--speech", metavar="LANG", help="Compatibility alias for --direct-audio. LANG is ignored.")
     p.add_argument("--fps", type=float, default=1.0)
     p.add_argument("--preset", choices=["realtime", "balanced", "detail"], default="realtime")
     p.add_argument("--tokens", type=int, default=96)
@@ -136,7 +141,7 @@ def timeline():
         print(f"Duration {length:.2f} s · upload and probe {(now-started)*1000:.0f} ms")
         question = args.question or (
             "Use two short lines. Describe visible changes on the first line. Summarize audible speech on the second. Say when speech is unclear and do not fill in missing words."
-            if args.speech and video["info"]["audio"] else
+            if (args.direct_audio or args.speech) and video["info"]["audio"] else
             "Describe the main scene and any visible changes in one short sentence."
         )
         def make_part(start):
@@ -145,7 +150,7 @@ def timeline():
                 end = length
             options = {"url": video["url"], "preset": args.preset, "fps": args.fps,
                        "start_seconds": start, "end_seconds": end,
-                       "transcribe": bool(args.speech), "language": args.speech or "auto"}
+                       "direct_audio": bool(args.direct_audio or args.speech), "denoise": args.denoise}
             if args.continuous:
                 options.update(adaptive_fps=True)
             return {"type": "video_url", "video_url": options}

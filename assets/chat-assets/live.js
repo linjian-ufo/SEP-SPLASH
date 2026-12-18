@@ -1,5 +1,5 @@
 // Page-scoped live commentary. A player only consumes media from this
-// authenticated origin. Never persist stream addresses, transcripts or tokens.
+// authenticated origin. Never persist stream addresses, audio or tokens.
 (() => {
   'use strict';
   const open = document.getElementById('open-live');
@@ -190,7 +190,7 @@
           <button type="button" data-mode="push">HTTP push</button>
         </div>
         <div class="stream-description">
-          <div data-page="capture">Play the stream in another tab, then select that tab in the browser picker. Share tab audio for transcription.</div>
+          <div data-page="capture">Play the stream in another tab, then select that tab in the browser picker. Share the tab audio for direct listening.</div>
           <div data-page="pull" hidden>
             <label for="stream-url">Stream URL</label>
             <input type="url" inputmode="url" id="stream-url" placeholder="https://…/live.m3u8" spellcheck="false" autocomplete="off" maxlength="8192">
@@ -205,9 +205,9 @@
         <div class="stream-settings">
           <label>Interval<select id="stream-interval"><option value="1">1 s</option><option value="2" selected>2 s</option><option value="4">4 s</option></select></label>
           <label>Quality<select id="stream-quality"><option value="realtime">Low latency</option><option value="balanced">Balanced</option><option value="detail">Detail</option></select></label>
-          <label>Speech language<select id="stream-language"><option value="zh">Chinese</option><option value="auto" selected>Auto-detect</option><option value="en">English</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="es">Spanish</option></select></label>
+          <label>Denoise<select id="stream-noise"><option value="off">Off</option><option value="light">Light</option><option value="strong">Strong</option></select></label>
         </div>
-        <div class="stream-sound"><label><input type="checkbox" id="stream-speech" checked>Transcribe audio locally</label><span id="stream-hint"></span></div>
+        <div class="stream-sound"><label><input type="checkbox" id="stream-speech" checked>Direct audio</label><span id="stream-hint"></span></div>
         <details class="stream-extra"><summary>Customize commentary</summary>
           <textarea id="stream-prompt" aria-label="Commentary prompt" rows="2" maxlength="512" placeholder="Describe the software actions on screen in one sentence per segment."></textarea>
           <label><input type="checkbox" id="stream-cpu">Use CPU encoding for compatibility</label>
@@ -260,11 +260,12 @@
     }
     if(session.source==='push'){
       field('Ingest URL',base+'/ingest');
-      field('Local bridge','python -X utf8 tools/live_bridge.py --port '+(location.port || '80')+' --session '+session.id);
+      const python = /^Win/i.test(navigator.platform) ? 'python' : 'python3';
+      field('Local bridge',python+' -X utf8 tools/live_bridge.py --port '+(location.port || '80')+' --session '+session.id);
     }
     if(session.source!=='obs')field('Event stream',base+'/events');
     const note=document.createElement('p');
-    note.textContent=session.source==='obs'?'On this computer, choose Custom in OBS, enter these values and start streaming.':
+    note.textContent=session.source==='obs'?'On the GPU host, choose Custom in OBS, enter these values and start streaming.':
       'Use your engine credentials. Run the bridge from the project directory to read the local key file.';
     box.append(note);
   }
@@ -276,11 +277,6 @@
       meta.textContent=span(item)+(done?' · '+item.completion_ms+' ms'+(item.tokens_per_second>0?' · '+item.tokens_per_second.toFixed(1)+' tok/s':''):' · Generating…');
       if(!done)return;
       meta.title='Measured from segment receipt to completion. First text '+item.first_ms+' ms, '+item.decoder+', reused '+item.reused_tokens+' tokens.';
-      if(item.transcript?.trim()){
-        const details=document.createElement('details'),summary=document.createElement('summary'),words=document.createElement('p');
-        summary.textContent='Show local transcript';words.textContent=item.transcript.trim();
-        details.append(summary,words);li.append(details);
-      }
     };
     return {li,seq:r.sequence,update};
   }
@@ -289,7 +285,7 @@
     if(!VideoUI.openExternal(dialog))return;
     const el=id=>dialog.querySelector('#stream-'+id);
     const setup=el('setup'),run=el('run'),video=el('video'),feed=el('feed');
-    const go=el('go'),speech=el('speech'),interval=el('interval'),language=el('language');
+    const go=el('go'),speech=el('speech'),interval=el('interval'),noise=el('noise');
     const modes=[...setup.querySelectorAll('button[data-mode]')];
     const sourcePages=[...setup.querySelectorAll('[data-page]')];
     let mode='',session=null,owner=false,controls,preview,shared,follow=true;
@@ -307,8 +303,8 @@
       go.disabled=opening || !ready;
     };
     const settings=()=>{
-      language.disabled=!speech.checked || speech.disabled;
-      el('hint').textContent=!VideoUI.asr()?'Whisper unavailable':speech.checked && interval.value==='1'?'Transcribing every second can skip segments. Try 2 seconds.':speech.checked?'Only audio from the source is transcribed.':'Visuals only.';
+      noise.disabled=!speech.checked || speech.disabled;
+      el('hint').textContent=!VideoUI.audio()?'Install qwen4-direct-audio.bin before listening.':speech.checked?'Short audio windows reach the model without a transcript.':'';
     };
     const retry=async()=>{
       ready=false;go.disabled=true;
@@ -323,11 +319,11 @@
           (b.dataset.mode==='obs' && !capabilities.obs_local);
         if(existing){
           el('interval').value=String(existing.seconds);
-          speech.checked=existing.transcribe;
+          speech.checked=existing.direct_audio; noise.value=existing.denoise||'off';
           showError(el('error'),'A stream is active. You can join and leave the preview without stopping it.');
         }else if(oldID)showError(el('error'),'');
         for(const node of [interval,el('quality'),el('prompt'),el('cpu')])node.disabled=Boolean(existing);
-        speech.disabled=Boolean(existing) || !VideoUI.asr();
+        speech.disabled=Boolean(existing) || !VideoUI.audio();
         ready=true;
         const chosen=modes.find(b=>b.dataset.mode===mode && !b.disabled) || modes.find(b=>!b.disabled);
         select(existing?.source || chosen.dataset.mode);
@@ -399,8 +395,8 @@
           (v.skipped?' · skipped '+v.skipped:'');
         let warning=v.warning || v.notice;
         if(shared && speech.checked && !shared.getAudioTracks().length && !warning)warning='No audio shared. This session will describe the visuals only.';
-        if(v.transcribe && v.results.length){
-          const voice=v.results.at(-1).asr==='no_audio'?'No audio track':'Local transcription';
+        if(v.direct_audio && v.results.length){
+          const voice=v.results.at(-1).audio==='no_audio'?'No audio track':'Direct audio';
           el('config').textContent=title[v.source]+' · every '+v.seconds+' s · '+voice+(shared?'':' · Preview starts muted');
         }
         showError(el('problem'),warning);
@@ -450,8 +446,8 @@
         showError(el('error'),'Enter a full HTTP or HTTPS media URL.');el('url').focus();return;
       }
       const selected=mode;
-      const cfg={source:selected,seconds:Number(interval.value),preset:el('quality').value,language:language.value,
-        transcribe:speech.checked && VideoUI.asr(),software:el('cpu').checked,prompt:el('prompt').value.trim()};
+      const cfg={source:selected,seconds:Number(interval.value),preset:el('quality').value,denoise:noise.value,
+        direct_audio:speech.checked && VideoUI.audio(),software:el('cpu').checked,prompt:el('prompt').value.trim()};
       if(activeModel)cfg.model=activeModel;
       if(selected==='pull')cfg.url=el('url').value.trim();
       showError(el('error'),'');opening=true;go.disabled=true;
@@ -460,12 +456,12 @@
           // Called only by the button's direct user gesture. No microphone.
           if(!document.hasFocus())throw new Error('Bring this tab to the foreground before choosing a tab to share.');
           const stream=await navigator.mediaDevices.getDisplayMedia({
-            video:{frameRate:{ideal:24,max:30},width:{ideal:1280},height:{ideal:720}},audio:cfg.transcribe,
+            video:{frameRate:{ideal:24,max:30},width:{ideal:1280},height:{ideal:720}},audio:cfg.direct_audio,
             selfBrowserSurface:'exclude',surfaceSwitching:'exclude',systemAudio:'exclude'
           });
           if(!alive){for(const track of stream.getTracks())track.stop();return;}
           shared=stream;
-          if(!stream.getAudioTracks().length)cfg.transcribe=false;
+          if(!stream.getAudioTracks().length)cfg.direct_audio=false;
         }
         owner=!existing;
         const live=existing || await json(root,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});
@@ -482,7 +478,7 @@
         el('help').textContent=owner?'Commentary stays in this session. Closing this window ends the stream.':'Viewing an existing stream. Leaving the preview keeps it running.';
         el('empty').hidden=Boolean(shared);el('empty').textContent='Connecting…';
         el('counter').textContent='Waiting for the first segment';
-        el('config').textContent=title[live.source]+' · every '+live.seconds+' s · '+(live.transcribe?'Local transcription':'Visuals only')+(shared?'':' · Preview starts muted');
+        el('config').textContent=title[live.source]+' · every '+live.seconds+' s · '+(live.direct_audio?'Direct audio':'Visuals only')+(shared?'':' · Preview starts muted');
         el('video-note').textContent='';showError(el('problem'),'');
         showParams(el('data'),live);
         el('params').hidden=Boolean(shared);
@@ -505,8 +501,8 @@
       }finally{opening=false;if(alive && !session)go.disabled=false;}
     };
     for(const btn of modes)btn.onclick=()=>{if(!opening){showError(el('error'),'');select(btn.dataset.mode);}};
-    speech.checked=VideoUI.asr();
-    language.value=document.getElementById('video-language').value;
+    speech.checked=VideoUI.audio();
+    noise.value=document.getElementById('video-noise').value;
     interval.onchange=speech.onchange=settings;
     feed.onscroll=()=>{follow=feed.scrollHeight-feed.clientHeight-feed.scrollTop<48;};
     go.onclick=begin;

@@ -1,4 +1,4 @@
-//! Windows implementation of Splash's admission, priority aging and idle release.
+//! Single-GPU implementation of Splash's admission, priority aging and idle release.
 //! One CUDA owner is intentional: these 512K profiles cannot share a 48 GiB card.
 use crate::{
     config::{Model, Serve},
@@ -58,7 +58,7 @@ pub struct Fleet {
     pub stop: watch::Sender<bool>,
 }
 // Like runtime/engine/Scheduler.cpp::promoteStarved, charge only time behind
-// higher-priority work. A Windows CUDA command here spans one request.
+// higher-priority work. A CUDA command here spans one request.
 const STARVATION: Duration = Duration::from_secs(10);
 fn promote(priority: &mut u8, starved: &mut Duration, serving: u8, duration: Duration) -> u64 {
     if *priority <= serving {
@@ -368,24 +368,21 @@ impl Fleet {
         }
         let engine = slot.as_mut().context("No model loaded")?;
         let mut failed = false;
-        engine.call(
-            job.mode,
-            &job.bytes,
-            &job.flag,
-            &job.video.clips,
-            |code, buf| {
-                failed |= code >= 400;
-                job.tx
-                    .blocking_send((code as u16, Bytes::copy_from_slice(buf)))
-                    .is_ok()
-            },
-        );
+        engine.call(job.mode, &job.bytes, &job.flag, &job.video, |code, buf| {
+            failed |= code >= 400;
+            job.tx
+                .blocking_send((code as u16, Bytes::copy_from_slice(buf)))
+                .is_ok()
+        });
         if failed {
             self.state.lock().unwrap().failed += 1;
         } else if matches!(job.mode, "chat" | "text" | "responses" | "messages") {
             let mut v = engine.stats()?;
             let mut s = self.state.lock().unwrap();
             v["load_seconds"] = s.stats["load_seconds"].clone();
+            if let Some(audio) = &job.video.audio {
+                v["last_request"]["audio"] = audio.report();
+            }
             if let Some(report) = &job.video.report {
                 v["last_request"]["video"] = report.clone();
             }

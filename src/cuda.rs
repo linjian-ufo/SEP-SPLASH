@@ -1,4 +1,4 @@
-//! The DLL and its engine live on the dedicated inference thread. Only the opaque
+//! The library and its engine live on the dedicated inference thread. Only the opaque
 //! cancellation flag is sendable. Rust copies callback bytes before returning to CUDA.
 use crate::budget::{self, Budget, Fit, Round};
 use crate::config::home;
@@ -14,6 +14,7 @@ use std::{
 type Observer = unsafe extern "C" fn(Ptr, *const Round, *mut Fit);
 type Bind = unsafe extern "C" fn(Ptr, Observer, *const Fit);
 
+pub(crate) const ABI: i32 = 7;
 type Ptr = *mut c_void;
 type Callback = unsafe extern "C" fn(Ptr, i32, *const u8, usize) -> i32;
 type Open = unsafe extern "C" fn(*const u8, usize, Callback, Ptr) -> Ptr;
@@ -39,6 +40,10 @@ type Run = unsafe extern "C" fn(
     Ptr,
     *const VideoPair,
     usize,
+    *const u16,
+    usize,
+    *const u32,
+    usize,
 );
 type Release = unsafe extern "C" fn(Ptr);
 pub struct LibraryApi {
@@ -53,18 +58,18 @@ pub struct LibraryApi {
 }
 impl LibraryApi {
     pub fn load() -> Result<Arc<Self>> {
-        let path = home()?.join("splash_cuda.dll");
-        // SAFETY: private versioned ABI built by native/bridge.cpp, resolved from the exe directory.
+        let path = home()?.join(libloading::library_filename("splash_cuda"));
+        // SAFETY: private versioned ABI built by native/bridge.cpp, resolved from the executable directory.
         unsafe {
             let lib = Library::new(&path).with_context(|| {
                 format!(
-                    "Cannot load {}. Check the local cuBLASLt library and the Visual C++ runtime.",
+                    "Cannot load {}. Check the dynamic loader path, cuBLASLt and the C++ runtime.",
                     path.display()
                 )
             })?;
             let abi = lib.get::<unsafe extern "C" fn() -> i32>(b"splash_abi\0")?;
             ensure!(
-                abi() == 5,
+                abi() == ABI,
                 "The CUDA engine and application use different ABI versions"
             );
             Ok(Arc::new(Self {
@@ -167,12 +172,12 @@ impl Engine {
         mode: &str,
         body: &[u8],
         cancel: &Flag,
-        videos: &[Arc<crate::video::Clip>],
+        media: &crate::video::Prepared,
         mut sink: impl FnMut(i32, &[u8]) -> bool,
     ) {
         let mode = CString::new(mode).expect("static verb");
         let mut pairs = Vec::new();
-        for (clip, v) in videos.iter().enumerate() {
+        for (clip, v) in media.clips.iter().enumerate() {
             let bytes = v.width * v.height * 6;
             debug_assert_eq!(v.pixels.len(), bytes * v.stamps.len());
             for (rgb, &midpoint_ms) in v.pixels.chunks_exact(bytes).zip(&v.stamps) {
@@ -198,16 +203,32 @@ impl Engine {
                 ctx.as_ptr(),
                 pairs.as_ptr(),
                 pairs.len(),
+                media
+                    .audio
+                    .as_ref()
+                    .map_or(std::ptr::null(), |v| v.data.as_ptr()),
+                media.audio.as_ref().map_or(0, |v| v.rows()),
+                media
+                    .audio
+                    .as_ref()
+                    .map_or(std::ptr::null(), |v| v.turns.as_ptr()),
+                media.audio.as_ref().map_or(0, |v| v.turns.len()),
             )
         }
     }
     pub fn stats(&mut self) -> Result<Value> {
         let flag = self.lib.flag()?;
         let mut out = Vec::new();
-        self.call("stats", b"{}", &flag, &[], |_, b| {
-            out.extend_from_slice(b);
-            true
-        });
+        self.call(
+            "stats",
+            b"{}",
+            &flag,
+            &crate::video::Prepared::default(),
+            |_, b| {
+                out.extend_from_slice(b);
+                true
+            },
+        );
         let mut v: Value = serde_json::from_slice(&out)?;
         v["splash"]["verify_budget"] = self.budget.get_mut().stats();
         Ok(v)

@@ -11,19 +11,17 @@ from contextlib import suppress
 import http.client
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
+from client_paths import ffmpeg_path
 from video_timeline import LocalVideo
 
 ROOT = "/v1/live"
-BASE = Path(__file__).resolve().parents[1]
 
 
 def adapter_command(source, ffmpeg):
@@ -47,12 +45,7 @@ def adapter_command(source, ffmpeg):
 
 
 def adapter(source):
-    ffmpeg = BASE / "dist" / "media-tools" / "ffmpeg.exe"
-    if not ffmpeg.is_file():
-        found = shutil.which("ffmpeg")
-        if not found:
-            raise ValueError("Install FFmpeg under dist/media-tools or add it to PATH")
-        ffmpeg = Path(found)
+    ffmpeg = ffmpeg_path()
     cmd = adapter_command(source, ffmpeg)
     env = os.environ.copy()
     for name in ("SPLASH_API_KEY_FILE", "FFREPORT", "http_proxy", "https_proxy", "ALL_PROXY"):
@@ -121,7 +114,7 @@ def run(args):
             fd = proc.stdout.fileno()
         if path is None:
             active = api.request("POST", ROOT, {"source": "push", "seconds": args.seconds,
-                "preset": args.preset, "transcribe": bool(args.speech), "language": args.speech or "auto"})[0]
+                "preset": args.preset, "direct_audio": bool(args.direct_audio or args.speech), "denoise": args.denoise})[0]
             path = ROOT + "/" + active["id"]
         print(f"Connected to {path}. Click Live in the web interface to preview. Press Ctrl+C to stop the bridge.", file=sys.stderr, flush=True)
         cursor = active.get("received", 0)
@@ -171,7 +164,10 @@ def main():
     choice = p.add_mutually_exclusive_group()
     choice.add_argument("--source", help="Trusted RTMP(S) or RTSP(S) playback URL")
     choice.add_argument("--stdin", action="store_true", help="Read MPEG-TS, WebM or FLV from stdin")
-    p.add_argument("--speech", metavar="LANG", help="Enable local transcription for a new session, for example en or auto")
+    p.add_argument("--direct-audio", action="store_true", help="Send sound to the model as acoustic features.")
+    p.add_argument("--denoise", choices=("off", "light", "strong"), default="off",
+                   help="Filter speech while preserving the original sound for acoustic events.")
+    p.add_argument("--speech", metavar="LANG", help="Compatibility alias for --direct-audio. LANG is ignored.")
     p.add_argument("--seconds", type=int, choices=(1, 2, 4), default=2)
     p.add_argument("--preset", choices=("realtime", "balanced", "detail"), default="realtime")
     args = p.parse_args()

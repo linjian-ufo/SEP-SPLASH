@@ -2,6 +2,27 @@
 
 [SEP-SPLASH](../README.md) · [Live stream setup](LIVE.md) · [Recorded video](VIDEO.md)
 
+## Live video with direct audio
+
+The [live integration test](../tests/live_integration.py) sent H.264 video and AAC audio through the authenticated push endpoint. The local fixture paired a moving FFmpeg test pattern with a synthetic English voice. FFmpeg sent 24 frames per second at 768 pixels wide. The engine processed the soundtrack as acoustic features. No speech transcript was produced.
+
+| GPU host | Input | First text | Complete line | Generated text (tok/s) |
+| --- | --- | ---: | ---: | ---: |
+| Windows x64 | MPEG-TS | 420.0 ms | 516.0 ms | 474.5 |
+| Windows x64 | FLV | 393.5 ms | 498.0 ms | 500.0 |
+| Ubuntu 24.04 on WSL2 | MPEG-TS | 390.5 ms | 480.5 ms | 535.0 |
+| Ubuntu 24.04 on WSL2 | FLV | 405.0 ms | 501.0 ms | 483.4 |
+
+Each row is the median of four two-second windows on one RTX 4090 D 48 GB with profile 8, DFlash2 and a 524,288-token context limit. The model was loaded before the stream started. NVDEC and CUDA scaling were active. Timing starts at the arrival of each complete window and excludes capture, transport and playback buffering. These brief functional tests ran alongside build activity and do not establish an operating system speed ranking. Other sources and prompts will give different results.
+
+To test a local recording with at least eight seconds of speech, use an idle server with vision and [the audio adapter](AUDIO.md#install-on-the-gpu-host). The test also exercises a separate silent WebM input, reconnects, authentication and teardown.
+
+```bash
+python -X utf8 tests/live_integration.py --port 8080 --speech-sample sample.mp4
+```
+
+> **Earlier Windows measurements.** The tables below cover the original video pipeline. Speech-enabled runs used local transcription. The current release uses [direct audio](AUDIO.md) and has [separate listening measurements](AUDIO.md#measured-listening-results). Running the current tools exercises the new path.
+
 ## Live inputs
 
 The English build completed a line in a median **1.29 seconds** after a full two-second RTMP segment arrived. A viewer also waits for the segment to fill and for the stream to reach the engine. See [startup timing](#startup-and-live-delay) for a measurement that includes those steps on loopback.
@@ -29,7 +50,7 @@ FFmpeg sent local footage at 24 fps and 768 pixels wide. The speech runs used H.
 With an idle vision server on port 18089, FFmpeg available and TCP port 1935 free, run the following command from the repository root. Supply at least eight seconds of clear speech and adjust the language to match the recording. Omit the two speech options to generate all inputs locally.
 
 ```powershell
-python -B -X utf8 tests/live_integration.py --port 18089 --obs --speech-sample .\voice.mp4 --speech-language zh
+python -B -X utf8 tests/live_integration.py --port 18089 --obs --speech-sample .\voice.mp4
 ```
 
 ## Startup and live delay
@@ -51,7 +72,7 @@ These short runs do not establish a sustained frame rate. The engine prioritizes
 
 ## Recorded playback
 
-For files already uploaded, continuous mode can decode frames and transcribe speech **during playback**. These measurements start at each scheduled segment end and include any backlog. Work completed while the recording was playing overlaps that interval and reduces the remaining wait. A live source cannot provide future frames in advance.
+For files already uploaded, continuous mode could decode frames and transcribe speech **during playback**. These measurements start at each scheduled segment end and include any backlog. Work completed while the recording was playing overlaps that interval and reduces the remaining wait. A live source cannot provide future frames in advance.
 
 The original Chinese build processed the same recording in both modes with NVDEC, reasoning off, temperature zero and a 96-token answer limit. Each setting used three passes of six windows each. The independent mode analyzed one window at a time. Continuous mode prepared media, kept recent context and streamed the answer. The table compares median time to **complete** the answer for all 18 windows per mode.
 
@@ -68,7 +89,7 @@ The original Chinese build processed the same recording in both modes with NVDEC
 
 Shorter waits can coincide with slower text generation because media preparation overlaps playback. Prompt language, answer length, motion, speech and background GPU load all affect the result. The English tools use English prompts, so expect different numbers.
 
-Run the [comparison](../tools/benchmark_commentary.py) on an idle server with your own clip. Add `--speech en` to include English speech or `--preset balanced` to change the quality.
+Run the [comparison](../tools/benchmark_commentary.py) on an idle server with your own clip. Add `--direct-audio` to include sound or `--preset balanced` to change the quality.
 
 ```powershell
 python -X utf8 tools/benchmark_commentary.py .\sample.mp4 --repeat 3

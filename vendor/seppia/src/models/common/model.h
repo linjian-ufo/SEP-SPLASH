@@ -80,6 +80,7 @@ struct PrefillRequest {
     int start_pos = 0;
     bool record_taps = false;
     CancelToken cancel{};
+    std::span<const PromptAudio> audio{};
 };
 
 struct PrefillResult {

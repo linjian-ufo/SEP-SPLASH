@@ -530,7 +530,7 @@ class Qwen4Runtime final : public ModelRuntime {
 
     void run_ple_layer(nn::Ctx& c, const LayerWeights& lw, nn::Tensor<__nv_bfloat16> hc_state,
                        int tokens, const DeferredStash* deferred,
-                       const int32_t* ple_tokens_dev = nullptr) const;
+                       const int32_t* ple_tokens_dev = nullptr, std::span<const PromptAudio> acoustic = {}) const;
     nn::Tensor<__nv_bfloat16> run_gdn_layer(nn::Ctx& c, const LayerWeights& lw, int gdn_idx,
                                             nn::Tensor<const __nv_bfloat16> x, bool x_q8_ready,
                                             bool is_prefill, const DeferredStash* deferred) const;
@@ -551,7 +551,7 @@ class Qwen4Runtime final : public ModelRuntime {
                    const float* next_norm_w, bool want_next_hc_q8, int pos0,
                    const int64_t* pos_dev, const int32_t* mrope_thw, bool is_prefill,
                    bool sparse_qsa, const DeferredStash* deferred, uint16_t* taps_out,
-                   const int32_t* ple_tokens_dev = nullptr) const;
+                   const int32_t* ple_tokens_dev = nullptr, std::span<const PromptAudio> acoustic = {}) const;
 
     struct WideDeferredStash {
         std::vector<__nv_bfloat16*> gdn_qkv;

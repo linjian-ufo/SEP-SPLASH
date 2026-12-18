@@ -781,7 +781,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_hc_mix(nn::Ctx& c, const HcWeights& 
 void Qwen4Runtime::run_ple_layer(nn::Ctx& c, const LayerWeights& lw,
                                  nn::Tensor<__nv_bfloat16> hc_state, int tokens,
                                  const DeferredStash* deferred,
-                                 const int32_t* ple_tokens_dev) const {
+                                 const int32_t* ple_tokens_dev, std::span<const PromptAudio> acoustic) const {
     if (!state_->has_ple || !lw.ple.valid() || tokens <= 0) return;
 
     const PleParams& pp = weights_->ple_table.params();
@@ -831,6 +831,15 @@ void Qwen4Runtime::run_ple_layer(nn::Ctx& c, const LayerWeights& lw,
                                    hidden, c.stream);
         kernels_q4::grouped_rms_norm_bf16(gated.data, lw.ple.norm_conv, gated_norm.data, tokens,
                                           hc_count, hidden, model_.rms_norm_eps, c.stream);
+        // The audio adaptor masks the acoustic rows in the PLE convolution.
+        // Acoustic features have no text n-grams. Mask both text gate contributions.
+        for (const auto& row : acoustic) {
+            const int audio_offset = row.token_pos, audio_rows = row.rows();
+            CUDA_CHECK(cudaMemsetAsync(gated.data + static_cast<std::size_t>(audio_offset) * hc_dim,
+                0, static_cast<std::size_t>(audio_rows) * hc_dim * sizeof(__nv_bfloat16), c.stream));
+            CUDA_CHECK(cudaMemsetAsync(gated_norm.data + static_cast<std::size_t>(audio_offset) * hc_dim,
+                0, static_cast<std::size_t>(audio_rows) * hc_dim * sizeof(__nv_bfloat16), c.stream));
+        }
         if (deferred != nullptr && deferred->ple_conv_in != nullptr) {
             kernels_q4::ple_dilated_conv1d_silu_add_deferred(
                 gated_norm.data, gated.data, lw.ple.conv_w, state_->ple_conv, hc_state.data,
@@ -1732,7 +1741,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                              bool& hc_q8_valid, const float* next_norm_w, bool want_next_hc_q8,
                              int pos0, const int64_t* pos_dev, const int32_t* mrope_thw,
                              bool is_prefill, bool sparse_qsa, const DeferredStash* deferred,
-                             uint16_t* taps_out, const int32_t* ple_tokens_dev) const {
+                             uint16_t* taps_out, const int32_t* ple_tokens_dev, std::span<const PromptAudio> acoustic) const {
     const LayerWeights& lw = weights_->layers[static_cast<std::size_t>(layer_idx)];
     const int tokens = hc_state.rows;
     const int hidden = model_.hidden;
@@ -1740,7 +1749,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
     const int full_iv = model_.full_attn_interval > 0 ? model_.full_attn_interval : k_full_interval;
 
     if (lw.has_ple) {
-        run_ple_layer(c, lw, hc_state, tokens, deferred, ple_tokens_dev);
+        run_ple_layer(c, lw, hc_state, tokens, deferred, ple_tokens_dev, acoustic);
         hc_norm_valid = false;
         hc_q8_valid = false;
     }
@@ -2527,6 +2536,18 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         state_->rope_pos_delta = 0;
     }
 
+    for (const auto& audio : req.audio) {
+        SEPPIA_CHECK(hidden == PromptAudio::hidden, "qwen4: incompatible audio vector width");
+        const int first = std::max(req.start_pos, audio.token_pos);
+        const int last = std::min(full_len, audio.end());
+        if (first < last) {
+            if (temporal_ids.empty()) temporal_ids.assign(req.tokens.begin(), req.tokens.end());
+            // Use im_end for PLE indexing only. Direct embeddings replace the
+            // lookup below before the first hidden-state broadcast.
+            std::fill(temporal_ids.begin() + (first - req.start_pos),
+                      temporal_ids.begin() + (last - req.start_pos), 248046);
+        }
+    }
     const std::span<const int32_t> input_ids = temporal_ids.empty()
         ? req.tokens : std::span<const int32_t>(temporal_ids);
     std::vector<int32_t> all_sanitized;
@@ -2542,6 +2563,18 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         }
         const int n = std::min(chunk_cap, total - done);
         const int pos0 = req.start_pos + done;
+        std::array<PromptAudio, PromptAudio::max_spans> local_spans;
+        int num_spans = 0;
+        for (const auto& full : req.audio) {
+            const int lo = std::max(pos0, full.token_pos);
+            const int hi = std::min(pos0 + n, full.end());
+            if (hi > lo) {
+                local_spans[num_spans++] = {lo - pos0, full.bf16.subspan(
+                    static_cast<std::size_t>(lo - full.token_pos) * hidden,
+                    static_cast<std::size_t>(hi - lo) * hidden)};
+            }
+        }
+        const std::span<const PromptAudio> acoustic(local_spans.data(), static_cast<size_t>(num_spans));
         ensure_kv_capacity(pos0 + n);
         const std::span<const int32_t> chunk_toks =
             input_ids.subspan(static_cast<std::size_t>(done), static_cast<std::size_t>(n));
@@ -2652,6 +2685,10 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                                                cudaMemcpyDeviceToDevice, c.stream));
                 }
             }
+            for (const auto& span : acoustic) {
+                CUDA_CHECK(cudaMemcpyAsync(emb_out.data + static_cast<std::size_t>(span.token_pos) * hidden,
+                    span.bf16.data(), span.bf16.size_bytes(), cudaMemcpyHostToDevice, c.stream));
+            }
             kernels_q4::broadcast_hc_init(emb_out.data, hc_state.data, n, hidden, hc_count,
                                           c.stream);
         }
@@ -2667,7 +2704,7 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                       next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr,
                       has_images ? mrope_dev.data : nullptr, true, false, nullptr,
                       record_taps ? taps.data : nullptr,
-                      ple_uva ? ple_tok_dev.data : nullptr);
+                      ple_uva ? ple_tok_dev.data : nullptr, acoustic);
             if (state_->has_ple && !ple_uva && il == ple_layer) {
                 state_->ple_consumed_event.record(stream_.get());
                 state_->ple_dev_in_use = true;

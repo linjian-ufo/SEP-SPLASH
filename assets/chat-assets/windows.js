@@ -1,4 +1,4 @@
-/* Windows additions to the upstream Splash web client. */
+/* Engine controls for the Splash web client. */
 (() => {
   const select = $('#model-select'), unload = $('#unload');
   let models = [], current, updating = false, offline = false, invalid = false;
@@ -63,7 +63,7 @@
     else select.replaceChildren(new Option(s.model, s.key));
     const features = [metric(s.context_limit) + ' context'];
     if (s.has_vision ?? selected?.vision) features.push(VideoUI.enabled() ? 'Images / Video' : 'Vision');
-    if (VideoUI.asr()) features.push('Local transcription');
+    if (s.audio?.enabled) features.push('Direct audio');
     if (s.drafter?.kind === 'dflash2') features.push('DFlash2');
     if (s.drafter?.kind === 'hybrid') features.push('DFlash2 + suffix matching');
     print('#capabilities', features.join('  ·  '));

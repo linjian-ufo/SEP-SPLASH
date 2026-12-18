@@ -11,6 +11,8 @@ import argparse,collections,hashlib,json,os,re,struct,subprocess,sys
 MACHINE=Path(__file__).resolve().parent
 ROOT=MACHINE.parent
 BIN=ROOT/'.cuda/v13.5/bin'
+NVCC=BIN/'nvcc.exe'
+DISASM=BIN/'nvdisasm.exe'
 HEADER=struct.Struct('<16sHHIQQQIHHHHHH')
 SECTION=struct.Struct('<IIQQQQIIQQ')
 INSN=struct.Struct('<QQ')
@@ -78,7 +80,7 @@ def prmt89(dst,src,selector,base,control,predicate=7):
     return lo,hi
 
 def disassemble(path):
-    listing=subprocess.check_output([str(BIN/'nvdisasm.exe'),'-hex','-c',str(path)]).decode()
+    listing=subprocess.check_output([str(DISASM),'-hex','-c',str(path)]).decode()
     check('.target\tsm_89' in listing,'wrong architecture in NVIDIA disassembly')
     parsed={}
     current=None
@@ -341,11 +343,11 @@ def build(where):
     where.mkdir(exist_ok=True,parents=True)
     shell=where/'ada89.alloc.cubin'
     code=where/'ada89.cubin'
-    command=[str(BIN/'nvcc.exe'),'--cubin','-std=c++20','-O3','-arch=sm_89',
-        '-Xcompiler=/utf-8,/Zc:preprocessor,/Zc:__cplusplus,/bigobj',
+    command=[str(NVCC),'--cubin','-std=c++20','-O3','-arch=sm_89',
+        *(['-Xcompiler=/utf-8,/Zc:preprocessor,/Zc:__cplusplus,/bigobj'] if os.name=='nt' else []),
         '-Ivendor/seppia/src','-Ivendor/seppia/include','-Xptxas=-v',
         str(MACHINE/'tiles.cu'),'-o',str(shell)]
-    ver=subprocess.check_output([str(BIN/'nvcc.exe'),'--version']).decode().splitlines()
+    ver=subprocess.check_output([str(NVCC),'--version']).decode().splitlines()
     check(any('V13.5.79' in l for l in ver),'unexpected NVCC, revalidate the SM89 encodings')
     result=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     (where/'nvcc.log').write_bytes(result.stdout)
@@ -370,4 +372,8 @@ def build(where):
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('out',type=Path)
-    build(ap.parse_args().out)
+    ap.add_argument('--nvcc', type=Path, default=NVCC)
+    args=ap.parse_args()
+    NVCC=args.nvcc.resolve(strict=True)
+    DISASM=NVCC.with_name('nvdisasm.exe' if os.name=='nt' else 'nvdisasm')
+    build(args.out)

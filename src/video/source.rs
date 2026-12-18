@@ -209,23 +209,13 @@ fn bounded_recent() {
     assert_eq!(cache.used, 0);
 }
 
-#[derive(Clone, PartialEq)]
-struct SpeechKey {
-    language: String,
-    fast: bool,
-    start: f64,
-    seconds: f64,
-}
-
+type AudioWindows = Recent<(u64, u64), Arc<Vec<i16>>>;
 pub struct Source {
     pub path: TempPath,
     pub info: Info,
     pub bytes: u64,
-    // These bounded caches belong to this handle only. Preparing a future
-    // window never publishes it through GET /transcript.
     pub(super) decoded: Mutex<Recent<String, Arc<Clip>>>,
-    speech: Mutex<Recent<SpeechKey, String>>,
-    announced: Mutex<Option<(SpeechKey, String)>>,
+    audio: Mutex<AudioWindows>,
 }
 impl Source {
     fn inspect(path: TempPath, stop: &Cancel) -> Result<Arc<Self>> {
@@ -240,42 +230,21 @@ impl Source {
             info,
             bytes,
             decoded: Mutex::new(Recent::new(96 << 20)),
-            speech: Mutex::new(Recent::new(1 << 20)),
-            announced: Mutex::default(),
+            audio: Mutex::new(Recent::new(6 << 20)),
         }))
     }
-    pub(super) fn announce(&self, info: &Info, opts: &super::Options, text: &str) {
-        let key = SpeechKey {
-            language: opts.language.clone(),
-            fast: opts.fast,
-            start: info.offset,
-            seconds: info.seconds,
-        };
-        *self.announced.lock().unwrap() = Some((key, text.to_owned()));
-    }
-    pub fn transcript(
-        &self,
-        info: &Info,
-        lang: &str,
-        fast: bool,
-        stop: &Cancel,
-    ) -> Result<(String, bool)> {
-        let key = SpeechKey {
-            language: lang.to_owned(),
-            fast,
-            start: info.offset,
-            seconds: info.seconds,
-        };
-        if let Some(text) = self.speech.lock().unwrap().get(&key) {
-            return Ok((text, true));
+    pub(super) fn samples(&self, info: &Info, stop: &Cancel) -> Result<(Arc<Vec<i16>>, bool)> {
+        let key = (info.offset.to_bits(), info.seconds.to_bits());
+        if let Some(pcm) = self.audio.lock().unwrap().get(&key) {
+            return Ok((pcm, true));
         }
-        let text = tools::transcribe(&self.path, info, lang, fast, stop)?;
+        let pcm = Arc::new(tools::pcm(&self.path, info, stop)?);
         stop.check()?;
-        self.speech
+        self.audio
             .lock()
             .unwrap()
-            .put(key, text.clone(), text.len());
-        Ok((text, false))
+            .put(key, pcm.clone(), pcm.len() * 2);
+        Ok((pcm, false))
     }
 }
 
@@ -322,21 +291,6 @@ impl Store {
             .context("Video expired or was removed. Upload it again.")?;
         *t = Instant::now();
         Ok(s.clone())
-    }
-    // Only a caller already holding an uploaded, authenticated video handle
-    // can inspect the latest ASR result. Never start ASR just to read it, and
-    // do not copy speech into global metrics, response headers or logs.
-    pub fn last_transcript(&self, id: &str) -> Option<Value> {
-        let source = self.get(id).ok()?;
-        let guard = source.announced.lock().ok()?;
-        let (key, text) = guard.as_ref()?;
-        Some(json!({
-            "language":key.language,
-            "realtime":key.fast,
-            "start_seconds":key.start,
-            "duration":key.seconds,
-            "text":text,
-        }))
     }
     pub fn remove(&self, id: &str) -> bool {
         self.files.0.lock().unwrap().remove(id).is_some()

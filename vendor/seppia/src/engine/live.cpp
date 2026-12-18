@@ -135,6 +135,32 @@ void validate_prompt_images(const Prompt& prompt, bool has_vision, int tile_px) 
         total_img_tokens += tokens;
     }
 
+    if (prompt.audio.size() > PromptAudio::max_spans)
+        throw std::invalid_argument("Too many audio spans");
+    int audio_end = 0;
+    int64_t audio_rows = 0;
+    for (const auto& a : prompt.audio) {
+        audio_rows += a.rows();
+        if (a.token_pos < audio_end || a.bf16.empty() || audio_rows > PromptAudio::max_rows)
+            throw std::invalid_argument("Unordered or oversized audio spans");
+        if (a.token_pos < 0 || !a.bf16.data() ||
+            a.bf16.size() % PromptAudio::hidden != 0 ||
+            a.bf16.size() > PromptAudio::max_rows * PromptAudio::hidden ||
+            static_cast<int64_t>(a.token_pos) + a.rows() > n) {
+            throw std::invalid_argument("Invalid audio embedding span");
+        }
+        for (const auto& img : prompt.images) {
+            const int im_end = img.token_pos + image::tokens(img.height_px, img.width_px, tile_px);
+            if (img.token_pos < a.end() && im_end > a.token_pos)
+                throw std::invalid_argument("Audio and vision spans overlap");
+        }
+        for (int pos = a.token_pos; pos < a.end(); ++pos) {
+            if (prompt.ids[static_cast<std::size_t>(pos)] >= 0)
+                throw std::invalid_argument("Audio cache identity missing");
+        }
+        audio_end = a.end();
+        total_img_tokens += a.rows();
+    }
     int64_t negative_count = 0;
     for (int32_t id : prompt.ids) {
         if (id < 0) ++negative_count;
@@ -148,7 +174,7 @@ void validate_prompt_images(const Prompt& prompt, bool has_vision, int tile_px) 
     }
     if (!covered) {
         throw std::invalid_argument(
-            "LiveEngine::generate: negative token ids do not match prompt image spans");
+            "LiveEngine::generate: negative token ids do not match media spans");
     }
 }
 
